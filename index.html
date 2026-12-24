@@ -78,9 +78,14 @@
           <h3 id="pdf-modal-title" class="font-military text-xl text-yellow-400 uppercase">Material da Aula (PDF)</h3>
           <p id="pdf-modal-sub" class="text-xs text-stone-400"></p>
         </div>
-        <button type="button" onclick="closePdfModal()" class="px-4 py-1.5 rounded-lg bg-stone-800 hover:bg-red-900/80 border border-stone-700 text-xs font-bold uppercase text-stone-200">
-          Fechar
-        </button>
+        <div class="flex items-center gap-2">
+          <a id="pdf-external-link" href="#" target="_blank" rel="noopener noreferrer" class="px-3.5 py-1.5 rounded-lg bg-yellow-500/15 hover:bg-yellow-500/25 border border-yellow-400/40 text-xs font-bold uppercase text-yellow-300">
+            Abrir em Nova Aba
+          </a>
+          <button type="button" onclick="closePdfModal()" class="px-4 py-1.5 rounded-lg bg-stone-800 hover:bg-red-900/80 border border-stone-700 text-xs font-bold uppercase text-stone-200">
+            Fechar
+          </button>
+        </div>
       </div>
       <div class="flex-1 bg-stone-950 p-2">
         <iframe id="pdf-viewer-frame" class="w-full h-full rounded-xl bg-white" title="Visualizador de PDF"></iframe>
@@ -91,83 +96,169 @@
   <div id="app" class="min-h-screen flex flex-col"></div>
 
   <script>
-    // SEM CONTEÚDOS OU PERGUNTAS PRÉ-DEFINIDAS DO RP: COMEÇA ZERADO PARA VOCÊ CADASTRAR TUDO
-    const DEFAULT_QUESTIONS = [];
-    const DEFAULT_MODULES = [];
+    // ========================================================================
+    // CONFIGURAÇÃO DO SUPABASE
+    // ========================================================================
+    const SUPABASE_PROJECT_URL = 'https://cmtvfpazzailziibuojr.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_eTjNrScGIwIM6nsKlikpSw_bG_2TdD4';
 
-    const STORAGE_KEY = 'cfo_eb_pro_v3_rp';
     const LEADER_MASTER_LOGIN = 'Sr_Sagatinho';
     const LEADER_MASTER_PASS = '159642';
+    const PDF_BUCKET = 'cfo-pdfs';
+    const CFG_STORAGE_KEY = 'cfo_eb_supabase_cfg_v1';
 
-    let state = loadState();
+    let cfg = loadSupabaseConfig();
+    let state = {
+      users: [],
+      modules: [],
+      questions: [],
+      examUnlocked: false,
+      examQuestionCount: 1,
+      passingGrade: 7.0
+    };
     let session = null;
-    let currentView = 'auth';
+    let currentView = 'setup';
     let authTab = 'login';
     let leaderTab = 'inscritos';
     let inscritosSubTab = 'solicitacoes';
     let selectedDay = 1;
     let activeExam = null;
     let antiCheatTriggered = false;
-    let pendingPdfData = null; // { name, dataUrl }
+    let pendingPdfFile = null;
+    let isSyncing = false;
 
-    function loadState() {
-      let data = null;
+    function loadSupabaseConfig() {
+      let savedKey = '';
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) data = JSON.parse(raw);
-      } catch (e) {
-        data = null;
-      }
-      if (!data || typeof data !== 'object') {
-        data = {
-          users: [],
-          modules: [],
-          questions: [],
-          examUnlocked: false,
-          examQuestionCount: 1,
-          passingGrade: 7.0
-        };
-      }
-      if (!Array.isArray(data.users)) data.users = [];
-      if (!Array.isArray(data.modules)) data.modules = [];
-      if (!Array.isArray(data.questions)) data.questions = [];
-      if (typeof data.examUnlocked !== 'boolean') data.examUnlocked = false;
-      if (!data.examQuestionCount || data.examQuestionCount < 1) data.examQuestionCount = 1;
-      if (typeof data.passingGrade !== 'number') data.passingGrade = 7.0;
-
-      const idx = data.users.findIndex(u =>
-        (u.login || '').trim().toLowerCase() === LEADER_MASTER_LOGIN.toLowerCase()
-      );
-      if (idx === -1) {
-        data.users.unshift({
-          id: 'master_sagatinho',
-          nome: 'Sr. Sagatinho',
-          login: LEADER_MASTER_LOGIN,
-          senha: LEADER_MASTER_PASS,
-          role: 'master',
-          patente: 'Organizador Líder',
-          status: 'aprovado',
-          presencas: {},
-          examResult: null,
-          createdAt: new Date().toISOString()
-        });
-      } else {
-        data.users[idx].login = LEADER_MASTER_LOGIN;
-        data.users[idx].senha = LEADER_MASTER_PASS;
-        data.users[idx].role = 'master';
-        data.users[idx].status = 'aprovado';
-        data.users[idx].patente = 'Organizador Líder';
-      }
-
-      saveState(data);
-      return data;
+        savedKey = localStorage.getItem(CFG_STORAGE_KEY) || '';
+      } catch (e) {}
+      const key = (SUPABASE_ANON_KEY || savedKey || '').trim();
+      return {
+        url: SUPABASE_PROJECT_URL.replace(/\/+$/, ''),
+        anonKey: key
+      };
     }
 
-    function saveState(nextState = state) {
+    function saveSupabaseConfig(anonKey) {
+      const cleanKey = (anonKey || '').trim();
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+        localStorage.setItem(CFG_STORAGE_KEY, cleanKey);
+      } catch (e) {}
+      cfg = {
+        url: SUPABASE_PROJECT_URL.replace(/\/+$/, ''),
+        anonKey: cleanKey
+      };
+    }
+
+    function hasSupabaseConfig() {
+      return Boolean(cfg.url && cfg.anonKey);
+    }
+
+    function sbHeaders(extra = {}) {
+      return {
+        'apikey': cfg.anonKey,
+        'Authorization': `Bearer ${cfg.anonKey}`,
+        'Content-Type': 'application/json',
+        ...extra
+      };
+    }
+
+    async function sbFetch(path, options = {}) {
+      const endpoint = `${cfg.url}/rest/v1/${path}`;
+      const res = await fetch(endpoint, {
+        ...options,
+        headers: sbHeaders(options.headers || {})
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || `Erro HTTP ${res.status}`);
+      }
+      if (res.status === 204) return null;
+      const text = await res.text();
+      return text ? JSON.parse(text) : null;
+    }
+
+    async function ensureMasterUserInSupabase() {
+      const masterPayload = {
+        id: 'master_sagatinho',
+        nome: 'Sr. Sagatinho',
+        login: LEADER_MASTER_LOGIN,
+        senha: LEADER_MASTER_PASS,
+        role: 'master',
+        patente: 'Organizador Líder',
+        status: 'aprovado'
+      };
+      await sbFetch('cfo_users?on_conflict=id', {
+        method: 'POST',
+        headers: {
+          'Prefer': 'resolution=merge-duplicates,return=minimal'
+        },
+        body: JSON.stringify([masterPayload])
+      });
+    }
+
+    async function syncAllFromSupabase(silent = false) {
+      if (!hasSupabaseConfig()) return false;
+      if (!silent) isSyncing = true;
+      try {
+        await ensureMasterUserInSupabase();
+
+        const [usersRows, modulesRows, questionsRows, settingsRows] = await Promise.all([
+          sbFetch('cfo_users?select=*&order=created_at.asc'),
+          sbFetch('cfo_modules?select=*&order=created_at.asc'),
+          sbFetch('cfo_questions?select=*&order=created_at.asc'),
+          sbFetch('cfo_settings?select=*&id=eq.main')
+        ]);
+
+        state.users = (usersRows || []).map(u => ({
+          id: u.id,
+          nome: u.nome,
+          login: u.login,
+          senha: u.senha,
+          role: u.role || 'student',
+          patente: u.patente || 'Soldado / Privado',
+          status: u.status || 'pendente',
+          presencas: (u.presencas && typeof u.presencas === 'object') ? u.presencas : {},
+          examResult: u.exam_result || null,
+          createdAt: u.created_at
+        }));
+
+        state.modules = (modulesRows || []).map(m => ({
+          id: m.id,
+          titulo: m.titulo,
+          desbloqueado: Boolean(m.desbloqueado),
+          pdfName: m.pdf_name || 'material.pdf',
+          pdfUrl: m.pdf_url || '',
+          createdAt: m.created_at
+        }));
+
+        state.questions = (questionsRows || []).map(q => ({
+          id: q.id,
+          enunciado: q.enunciado,
+          opcoes: Array.isArray(q.opcoes) ? q.opcoes : [],
+          correta: Number(q.correta ?? 0),
+          createdAt: q.created_at
+        }));
+
+        const mainCfg = Array.isArray(settingsRows) && settingsRows[0] ? settingsRows[0] : null;
+        if (mainCfg) {
+          state.examUnlocked = Boolean(mainCfg.exam_unlocked);
+          state.examQuestionCount = Math.max(1, Number(mainCfg.exam_question_count || 1));
+          state.passingGrade = Number(mainCfg.passing_grade ?? 7.0);
+        }
+
+        if (session) {
+          const freshSession = state.users.find(u => u.id === session.id);
+          if (freshSession) session = freshSession;
+        }
+        return true;
       } catch (err) {
-        showToast('Atenção: o tamanho total do PDF excedeu o limite de armazenamento local do navegador.', 'warning');
+        if (!silent) {
+          showToast('Não foi possível conectar ao Supabase. Verifique a chave pública e se o SQL foi executado.', 'error');
+        }
+        return false;
+      } finally {
+        isSyncing = false;
       }
     }
 
@@ -186,7 +277,7 @@
       setTimeout(() => {
         el.style.opacity = '0';
         setTimeout(() => el.remove(), 300);
-      }, 3600);
+      }, 3800);
     }
 
     function askConfirm(title, message, onConfirm) {
@@ -211,10 +302,11 @@
     }
 
     function openPdfModal(mod) {
-      if (!mod || !mod.pdfDataUrl) return;
+      if (!mod || !mod.pdfUrl) return;
       document.getElementById('pdf-modal-title').textContent = mod.titulo;
       document.getElementById('pdf-modal-sub').textContent = `Arquivo: ${mod.pdfName || 'material.pdf'}`;
-      document.getElementById('pdf-viewer-frame').src = mod.pdfDataUrl;
+      document.getElementById('pdf-external-link').href = mod.pdfUrl;
+      document.getElementById('pdf-viewer-frame').src = mod.pdfUrl;
       document.getElementById('pdf-modal').classList.remove('hidden');
     }
 
@@ -302,12 +394,44 @@
 
     function render() {
       const app = document.getElementById('app');
-      if (currentView === 'auth') app.innerHTML = renderAuth();
+      if (!hasSupabaseConfig() && currentView !== 'setup') {
+        currentView = 'setup';
+      }
+      if (currentView === 'setup') app.innerHTML = renderSetup();
+      else if (currentView === 'auth') app.innerHTML = renderAuth();
       else if (currentView === 'student') app.innerHTML = renderHeader() + renderStudentHome();
       else if (currentView === 'student_content') app.innerHTML = renderHeader() + renderStudentContent();
       else if (currentView === 'student_exam') app.innerHTML = renderStudentExam();
       else if (currentView === 'leader') app.innerHTML = renderHeader() + renderLeaderPanel();
       bindEvents();
+    }
+
+    function renderSetup() {
+      return `
+        <main class="flex-1 flex items-center justify-center p-4 py-10">
+          <div class="w-full max-w-lg glass-card rounded-2xl p-6 sm:p-8 border border-yellow-500/30">
+            <div class="text-center mb-6">
+              <div class="flex justify-center mb-3">${getEmblemSVG(84)}</div>
+              <h1 class="font-military text-3xl text-yellow-400 uppercase">Conectar ao Supabase</h1>
+              <p class="text-xs text-stone-400 mt-1">URL já configurada: <span class="text-yellow-300">${escapeHtml(cfg.url)}</span></p>
+            </div>
+
+            <form id="setup-form" class="space-y-4">
+              <div>
+                <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Chave Pública (anon public / publishable key)</label>
+                <input id="setup-anon-key" type="text" required value="${escapeHtml(cfg.anonKey)}" placeholder="Cole aqui a chave pública do Supabase"
+                  class="w-full px-4 py-3 rounded-xl bg-black/45 border border-stone-700 focus:border-yellow-400 focus:outline-none text-sm text-stone-100">
+              </div>
+              <p class="text-xs text-stone-400 bg-black/30 p-3 rounded-xl border border-stone-800">
+                Lembre-se de rodar o script SQL no <strong class="text-yellow-400">SQL Editor</strong> do Supabase para criar as tabelas e o bucket de PDFs.
+              </p>
+              <button type="submit" class="w-full gold-btn py-3.5 rounded-xl font-military text-lg uppercase tracking-wider font-bold">
+                Salvar e Conectar ao Banco
+              </button>
+            </form>
+          </div>
+        </main>
+      `;
     }
 
     function renderHeader() {
@@ -319,10 +443,13 @@
               ${getEmblemSVG(46)}
               <div>
                 <h1 class="font-military text-xl sm:text-2xl text-yellow-400 leading-none uppercase">CFO • Exército Brasileiro</h1>
-                <p class="text-[11px] text-stone-400 uppercase tracking-widest mt-0.5">${isLeader ? 'Painel de Comando e Gestão' : 'Portal do Guerreiro'}</p>
+                <p class="text-[11px] text-stone-400 uppercase tracking-widest mt-0.5">${isLeader ? 'Painel de Comando • Supabase Online' : 'Portal do Guerreiro • Supabase Online'}</p>
               </div>
             </div>
-            <div class="flex items-center gap-3">
+            <div class="flex items-center gap-2 sm:gap-3">
+              <button type="button" onclick="manualRefresh()" class="px-3 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 border border-yellow-500/30 text-xs font-bold uppercase text-yellow-300 transition">
+                ${isSyncing ? 'Sincronizando...' : 'Atualizar'}
+              </button>
               <div class="text-right hidden sm:block">
                 <p class="text-sm font-bold text-stone-100 leading-tight">${escapeHtml(session.nome)}</p>
                 <p class="text-xs text-yellow-400/90">${escapeHtml(session.patente)}</p>
@@ -407,6 +534,12 @@
                   </form>
                 `}
               </div>
+            </div>
+
+            <div class="text-center mt-4">
+              <button type="button" onclick="currentView='setup'; render();" class="text-xs text-stone-400 hover:text-yellow-400 underline">
+                Alterar chave pública do Supabase
+              </button>
             </div>
           </div>
         </main>
@@ -597,7 +730,7 @@
                     <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
                       <div>
                         <p class="font-bold text-stone-100">${escapeHtml(u.nome)} <span class="text-xs text-stone-400">(@${escapeHtml(u.login)})</span></p>
-                        <p class="text-xs text-yellow-400">${escapeHtml(u.patente)} ${u.examResult ? `• Prova: ${u.examResult.nota.toFixed(1)}` : '• Prova pendente'}</p>
+                        <p class="text-xs text-yellow-400">${escapeHtml(u.patente)} ${u.examResult ? `• Prova: ${Number(u.examResult.nota || 0).toFixed(1)}` : '• Prova pendente'}</p>
                       </div>
                       <div class="flex flex-wrap gap-2">
                         ${u.examResult ? `
@@ -683,9 +816,8 @@
 
       return `
         <div class="space-y-6">
-          <!-- ADICIONAR CONTEÚDO (TÍTULO + IMPORTAR PDF) -->
           <div class="glass-card rounded-2xl p-6 space-y-4">
-            <h3 class="font-military text-2xl text-yellow-400 uppercase">Adicionar Conteúdo (PDF)</h3>
+            <h3 class="font-military text-2xl text-yellow-400 uppercase">Adicionar Conteúdo (PDF no Supabase Storage)</h3>
             <form id="add-module-form" class="grid sm:grid-cols-2 gap-4 bg-black/30 p-4 rounded-xl border border-stone-800">
               <div class="sm:col-span-2">
                 <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Título do Conteúdo</label>
@@ -696,7 +828,7 @@
               <div>
                 <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">PDF da Aula</label>
                 <label class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 border border-yellow-500/35 cursor-pointer text-sm text-yellow-300 font-semibold">
-                  <span id="pdf-selected-label">${pendingPdfData ? escapeHtml(pendingPdfData.name) : 'Importar PDF'}</span>
+                  <span id="pdf-selected-label">${pendingPdfFile ? escapeHtml(pendingPdfFile.name) : 'Importar PDF'}</span>
                   <span class="text-xs px-2.5 py-1 rounded bg-yellow-500/15 text-yellow-400 uppercase">Escolher .PDF</span>
                   <input id="mod-pdf-input" type="file" accept="application/pdf,.pdf" onchange="handlePdfSelect(event)" class="hidden">
                 </label>
@@ -710,7 +842,6 @@
             </form>
           </div>
 
-          <!-- DESBLOQUEADOS E BLOQUEADOS -->
           <div class="grid md:grid-cols-2 gap-6">
             <div class="glass-card rounded-2xl p-6">
               <h3 class="font-military text-2xl text-emerald-400 uppercase mb-4">Conteúdos Desbloqueados (${unlocked.length})</h3>
@@ -754,8 +885,8 @@
       const warriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
       const tookExam = warriors.filter(u => !!u.examResult);
       const notTook = warriors.filter(u => !u.examResult);
-      const passed = tookExam.filter(u => u.examResult.nota >= state.passingGrade);
-      const failed = tookExam.filter(u => u.examResult.nota < state.passingGrade);
+      const passed = tookExam.filter(u => Number(u.examResult.nota || 0) >= state.passingGrade);
+      const failed = tookExam.filter(u => Number(u.examResult.nota || 0) < state.passingGrade);
 
       return `
         <div class="space-y-6">
@@ -813,7 +944,8 @@
                 ${tookExam.length === 0 ? `<p class="text-sm text-stone-400">Ninguém realizou a prova ainda.</p>` : `
                   <div class="space-y-3">
                     ${tookExam.map(u => {
-                      const ok = u.examResult.nota >= state.passingGrade;
+                      const notaNum = Number(u.examResult.nota || 0);
+                      const ok = notaNum >= state.passingGrade;
                       return `
                         <div class="p-4 rounded-xl bg-black/35 border ${ok ? 'border-emerald-500/30' : 'border-red-500/30'}">
                           <div class="flex items-start justify-between gap-2">
@@ -825,7 +957,7 @@
                               </p>
                             </div>
                             <div class="text-right">
-                              <p class="font-military text-xl ${ok ? 'text-emerald-400' : 'text-red-400'}">${u.examResult.nota.toFixed(1)}</p>
+                              <p class="font-military text-xl ${ok ? 'text-emerald-400' : 'text-red-400'}">${notaNum.toFixed(1)}</p>
                               <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${ok ? 'bg-emerald-600 text-white' : 'bg-red-700 text-white'}">${ok ? 'Aprovado' : 'Reprovado'}</span>
                             </div>
                           </div>
@@ -857,17 +989,8 @@
           </div>
 
           <div class="glass-card rounded-2xl p-6 space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <h3 class="font-military text-xl text-yellow-400 uppercase">Banco de Perguntas (${state.questions.length}) & Backup</h3>
-              <div class="flex gap-2">
-                <button type="button" onclick="exportData()" class="px-3.5 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-bold uppercase">Exportar .JSON</button>
-                <label class="px-3.5 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-bold uppercase cursor-pointer">
-                  Importar .JSON
-                  <input type="file" accept=".json" onchange="importData(event)" class="hidden">
-                </label>
-              </div>
-            </div>
-            <p class="text-xs text-stone-400">Adicione as perguntas da prova do seu RP abaixo.</p>
+            <h3 class="font-military text-xl text-yellow-400 uppercase">Banco de Perguntas (${state.questions.length})</h3>
+            <p class="text-xs text-stone-400">Adicione ou exclua perguntas diretamente no banco do Supabase.</p>
             <form id="add-q-form" class="grid sm:grid-cols-2 gap-3 bg-black/30 p-4 rounded-xl border border-stone-800">
               <input id="q-enunciado" required placeholder="Enunciado da pergunta" class="sm:col-span-2 px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
               <input id="q-opt0" required placeholder="Alternativa A" class="px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
@@ -882,6 +1005,22 @@
               </select>
               <button type="submit" class="gold-btn py-2 rounded-lg text-sm font-bold uppercase">Adicionar Pergunta</button>
             </form>
+
+            ${state.questions.length > 0 ? `
+              <div class="space-y-2.5 pt-2">
+                ${state.questions.map((q, idx) => `
+                  <div class="flex items-start justify-between gap-4 p-3.5 rounded-xl bg-black/35 border border-stone-800">
+                    <div>
+                      <p class="text-sm font-semibold text-stone-100">${idx + 1}. ${escapeHtml(q.enunciado)}</p>
+                      <p class="text-xs text-emerald-400 mt-1">Correta: ${['A','B','C','D'][q.correta] || 'A'} • ${escapeHtml(q.opcoes[q.correta] || '')}</p>
+                    </div>
+                    <button type="button" onclick="deleteQuestion('${q.id}')" class="px-3 py-1.5 rounded-lg bg-red-900/80 hover:bg-red-700 text-red-100 text-xs font-bold uppercase shrink-0">
+                      Excluir
+                    </button>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
           </div>
         </div>
       `;
@@ -893,44 +1032,89 @@
       if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
         return showToast('Selecione um arquivo PDF válido.', 'error');
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        pendingPdfData = { name: file.name, dataUrl: reader.result };
-        const lbl = document.getElementById('pdf-selected-label');
-        if (lbl) lbl.textContent = file.name;
-        showToast(`PDF "${file.name}" carregado!`, 'success');
-      };
-      reader.readAsDataURL(file);
+      pendingPdfFile = file;
+      const lbl = document.getElementById('pdf-selected-label');
+      if (lbl) lbl.textContent = file.name;
+      showToast(`PDF "${file.name}" selecionado!`, 'success');
+    }
+
+    async function uploadPdfToStorage(file, moduleId) {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const objectPath = `${moduleId}/${Date.now()}_${safeName}`;
+      const uploadUrl = `${cfg.url}/storage/v1/object/${PDF_BUCKET}/${objectPath}`;
+      const res = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: {
+          'apikey': cfg.anonKey,
+          'Authorization': `Bearer ${cfg.anonKey}`,
+          'Content-Type': 'application/pdf',
+          'x-upsert': 'true'
+        },
+        body: file
+      });
+      if (!res.ok) {
+        const errTxt = await res.text();
+        throw new Error(errTxt || 'Falha ao enviar PDF para o Storage.');
+      }
+      return `${cfg.url}/storage/v1/object/public/${PDF_BUCKET}/${objectPath}`;
     }
 
     function bindEvents() {
+      const setupForm = document.getElementById('setup-form');
+      if (setupForm) {
+        setupForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const key = document.getElementById('setup-anon-key').value.trim();
+          if (!key) return showToast('Cole a chave pública do Supabase.', 'error');
+          saveSupabaseConfig(key);
+          const ok = await syncAllFromSupabase(false);
+          if (ok) {
+            currentView = 'auth';
+            showToast('Conectado ao Supabase com sucesso!', 'success');
+          }
+          render();
+        };
+      }
+
       const modForm = document.getElementById('add-module-form');
       if (modForm) {
-        modForm.onsubmit = (e) => {
+        modForm.onsubmit = async (e) => {
           e.preventDefault();
           const titulo = document.getElementById('mod-titulo').value.trim();
           if (!titulo) return showToast('Digite o título do conteúdo.', 'error');
-          if (!pendingPdfData || !pendingPdfData.dataUrl) {
+          if (!pendingPdfFile) {
             return showToast('Importe o arquivo PDF da aula antes de adicionar.', 'warning');
           }
-          state.modules.push({
-            id: 'm_' + Date.now(),
-            titulo,
-            pdfName: pendingPdfData.name,
-            pdfDataUrl: pendingPdfData.dataUrl,
-            desbloqueado: false
-          });
-          pendingPdfData = null;
-          saveState();
-          showToast('Conteúdo em PDF adicionado!', 'success');
-          render();
+          try {
+            showToast('Enviando PDF para o Supabase...', 'info');
+            const modId = 'm_' + Date.now();
+            const pdfUrl = await uploadPdfToStorage(pendingPdfFile, modId);
+            await sbFetch('cfo_modules', {
+              method: 'POST',
+              headers: { 'Prefer': 'return=minimal' },
+              body: JSON.stringify([{
+                id: modId,
+                titulo,
+                desbloqueado: false,
+                pdf_name: pendingPdfFile.name,
+                pdf_url: pdfUrl
+              }])
+            });
+            pendingPdfFile = null;
+            await syncAllFromSupabase(true);
+            showToast('Conteúdo e PDF salvos no Supabase!', 'success');
+            render();
+          } catch (err) {
+            showToast('Erro ao salvar conteúdo/PDF no Supabase.', 'error');
+          }
         };
       }
 
       const loginForm = document.getElementById('login-form');
       if (loginForm) {
-        loginForm.onsubmit = (e) => {
+        loginForm.onsubmit = async (e) => {
           e.preventDefault();
+          await syncAllFromSupabase(true);
           const u = document.getElementById('login-user').value.trim();
           const p = document.getElementById('login-pass').value;
           const user = state.users.find(x => x.login.toLowerCase() === u.toLowerCase() && x.senha === p);
@@ -944,64 +1128,87 @@
 
       const regForm = document.getElementById('register-form');
       if (regForm) {
-        regForm.onsubmit = (e) => {
+        regForm.onsubmit = async (e) => {
           e.preventDefault();
           const nome = document.getElementById('reg-nome').value.trim();
           const login = document.getElementById('reg-login').value.trim();
           const senha = document.getElementById('reg-pass').value;
           const sel = document.getElementById('reg-role').value;
+
+          await syncAllFromSupabase(true);
           if (state.users.some(x => x.login.toLowerCase() === login.toLowerCase())) {
             return showToast('Esse login já está cadastrado.', 'error');
           }
           const isLeader = sel === 'leader';
-          state.users.push({
-            id: 'u_' + Date.now(),
-            nome,
-            login,
-            senha,
-            role: isLeader ? 'leader' : 'student',
-            patente: sel === 'student_sargento' ? 'Sargento' : (isLeader ? 'Líder do Curso' : 'Soldado / Privado'),
-            status: 'pendente',
-            presencas: {},
-            examResult: null,
-            createdAt: new Date().toISOString()
-          });
-          saveState();
-          showToast('Inscrição enviada! Aguarde a aprovação de um líder.', 'success');
-          authTab = 'login';
-          render();
+          try {
+            await sbFetch('cfo_users', {
+              method: 'POST',
+              headers: { 'Prefer': 'return=minimal' },
+              body: JSON.stringify([{
+                id: 'u_' + Date.now(),
+                nome,
+                login,
+                senha,
+                role: isLeader ? 'leader' : 'student',
+                patente: sel === 'student_sargento' ? 'Sargento' : (isLeader ? 'Líder do Curso' : 'Soldado / Privado'),
+                status: 'pendente',
+                presencas: {},
+                exam_result: null
+              }])
+            });
+            await syncAllFromSupabase(true);
+            showToast('Inscrição enviada ao banco! Aguarde a aprovação de um líder.', 'success');
+            authTab = 'login';
+            render();
+          } catch (err) {
+            showToast('Erro ao enviar inscrição para o Supabase.', 'error');
+          }
         };
       }
 
       const addQForm = document.getElementById('add-q-form');
       if (addQForm) {
-        addQForm.onsubmit = (e) => {
+        addQForm.onsubmit = async (e) => {
           e.preventDefault();
-          state.questions.push({
-            id: 'q_' + Date.now(),
-            enunciado: document.getElementById('q-enunciado').value.trim(),
-            opcoes: [
-              document.getElementById('q-opt0').value.trim(),
-              document.getElementById('q-opt1').value.trim(),
-              document.getElementById('q-opt2').value.trim(),
-              document.getElementById('q-opt3').value.trim()
-            ],
-            correta: Number(document.getElementById('q-correta').value)
-          });
-          saveState();
-          showToast('Pergunta adicionada ao banco!', 'success');
-          render();
+          try {
+            await sbFetch('cfo_questions', {
+              method: 'POST',
+              headers: { 'Prefer': 'return=minimal' },
+              body: JSON.stringify([{
+                id: 'q_' + Date.now(),
+                enunciado: document.getElementById('q-enunciado').value.trim(),
+                opcoes: [
+                  document.getElementById('q-opt0').value.trim(),
+                  document.getElementById('q-opt1').value.trim(),
+                  document.getElementById('q-opt2').value.trim(),
+                  document.getElementById('q-opt3').value.trim()
+                ],
+                correta: Number(document.getElementById('q-correta').value)
+              }])
+            });
+            await syncAllFromSupabase(true);
+            showToast('Pergunta adicionada no Supabase!', 'success');
+            render();
+          } catch (err) {
+            showToast('Erro ao adicionar pergunta no Supabase.', 'error');
+          }
         };
       }
     }
 
+    async function manualRefresh() {
+      await syncAllFromSupabase(false);
+      render();
+      showToast('Dados sincronizados com o Supabase.', 'info');
+    }
     function switchAuthTab(tab) { authTab = tab; render(); }
     function logout() { session = null; activeExam = null; currentView = 'auth'; render(); }
     function setLeaderTab(tab) { leaderTab = tab; render(); }
-    function openStudentContent() { currentView = 'student_content'; render(); }
+    async function openStudentContent() { await syncAllFromSupabase(true); currentView = 'student_content'; render(); }
     function goBackStudent() { currentView = 'student'; render(); }
 
-    function tryStartExam() {
+    async function tryStartExam() {
+      await syncAllFromSupabase(true);
       const user = state.users.find(u => u.id === session.id);
       if (!user) return;
       if (user.examResult) return showToast('Sua prova já foi finalizada. Aguarde o comando.', 'info');
@@ -1026,7 +1233,7 @@
       render();
     }
 
-    function finishExam(violacao = false, motivo = '') {
+    async function finishExam(violacao = false, motivo = '') {
       if (!activeExam) return;
       let acertos = 0;
       activeExam.questions.forEach(q => {
@@ -1034,114 +1241,158 @@
       });
       const total = activeExam.questions.length;
       const nota = total > 0 ? (acertos / total) * 10 : 0;
+      const resultObj = { acertos, total, nota, violacao, motivo, finishedAt: new Date().toISOString() };
 
-      const user = state.users.find(u => u.id === session.id);
-      if (user) {
-        user.examResult = { acertos, total, nota, violacao, motivo, finishedAt: new Date().toISOString() };
-        session = user;
-        saveState();
-      }
+      try {
+        await sbFetch(`cfo_users?id=eq.${encodeURIComponent(session.id)}`, {
+          method: 'PATCH',
+          headers: { 'Prefer': 'return=minimal' },
+          body: JSON.stringify({ exam_result: resultObj })
+        });
+        await syncAllFromSupabase(true);
+      } catch (err) {}
+
       activeExam = null;
       currentView = 'student';
       showToast(violacao ? 'PROVA FINALIZADA: saída da tela detectada!' : 'Prova finalizada! Aguarde o resultado do comando.', violacao ? 'warning' : 'success');
       render();
     }
 
-    function approveUser(id) {
+    async function approveUser(id) {
       const u = state.users.find(x => x.id === id);
-      if (u) { u.status = 'aprovado'; saveState(); showToast(`${u.nome} aprovado!`, 'success'); render(); }
+      if (!u) return;
+      await sbFetch(`cfo_users?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Prefer': 'return=minimal' },
+        body: JSON.stringify({ status: 'aprovado' })
+      });
+      await syncAllFromSupabase(true);
+      showToast(`${u.nome} aprovado no Supabase!`, 'success');
+      render();
     }
+
     function deleteUser(id) {
       const u = state.users.find(x => x.id === id);
       if (!u) return;
-      askConfirm('Excluir Cadastro', `Tem certeza que deseja excluir ${u.nome}?`, () => {
-        state.users = state.users.filter(x => x.id !== id);
-        saveState();
-        showToast('Cadastro excluído.', 'info');
+      askConfirm('Excluir Cadastro', `Excluir ${u.nome} permanentemente do banco Supabase?`, async () => {
+        await sbFetch(`cfo_users?id=eq.${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { 'Prefer': 'return=minimal' }
+        });
+        await syncAllFromSupabase(true);
+        showToast('Cadastro excluído do Supabase!', 'info');
         render();
       });
     }
+
     function resetUserExam(id) {
       const u = state.users.find(x => x.id === id);
       if (!u) return;
-      askConfirm('Liberar Nova Prova', `Excluir a prova antiga de ${u.nome} e permitir que refaça?`, () => {
-        u.examResult = null;
-        saveState();
+      askConfirm('Liberar Nova Prova', `Excluir a prova antiga de ${u.nome} no Supabase e permitir que refaça?`, async () => {
+        await sbFetch(`cfo_users?id=eq.${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Prefer': 'return=minimal' },
+          body: JSON.stringify({ exam_result: null })
+        });
+        await syncAllFromSupabase(true);
         showToast('Prova excluída! Guerreiro liberado para fazer novamente.', 'success');
         render();
       });
     }
-    function togglePresence(id, day) {
+
+    async function togglePresence(id, day) {
       const u = state.users.find(x => x.id === id);
       if (!u) return;
-      if (!u.presencas) u.presencas = {};
-      u.presencas[day] = !u.presencas[day];
-      saveState();
+      const nextPresencas = { ...(u.presencas || {}), [day]: !(u.presencas && u.presencas[day]) };
+      await sbFetch(`cfo_users?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Prefer': 'return=minimal' },
+        body: JSON.stringify({ presencas: nextPresencas })
+      });
+      await syncAllFromSupabase(true);
       render();
     }
-    function markAllPresent(day) {
-      state.users.filter(u => u.status === 'aprovado' && u.role === 'student').forEach(u => {
-        if (!u.presencas) u.presencas = {};
-        u.presencas[day] = true;
-      });
-      saveState();
+
+    async function markAllPresent(day) {
+      const warriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
+      for (const u of warriors) {
+        const nextPresencas = { ...(u.presencas || {}), [day]: true };
+        await sbFetch(`cfo_users?id=eq.${encodeURIComponent(u.id)}`, {
+          method: 'PATCH',
+          headers: { 'Prefer': 'return=minimal' },
+          body: JSON.stringify({ presencas: nextPresencas })
+        });
+      }
+      await syncAllFromSupabase(true);
       showToast(`Todos marcados presentes no Dia ${day}!`, 'success');
       render();
     }
-    function toggleModule(id) {
+
+    async function toggleModule(id) {
       const m = state.modules.find(x => x.id === id);
-      if (m) { m.desbloqueado = !m.desbloqueado; saveState(); render(); }
+      if (!m) return;
+      await sbFetch(`cfo_modules?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Prefer': 'return=minimal' },
+        body: JSON.stringify({ desbloqueado: !m.desbloqueado })
+      });
+      await syncAllFromSupabase(true);
+      render();
     }
+
     function deleteModule(id) {
       const m = state.modules.find(x => x.id === id);
       if (!m) return;
-      askConfirm('Excluir Conteúdo', `Deseja remover "${m.titulo}"?`, () => {
-        state.modules = state.modules.filter(x => x.id !== id);
-        saveState();
-        showToast('Conteúdo removido.', 'info');
+      askConfirm('Excluir Conteúdo', `Deseja excluir "${m.titulo}" do banco Supabase?`, async () => {
+        await sbFetch(`cfo_modules?id=eq.${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { 'Prefer': 'return=minimal' }
+        });
+        await syncAllFromSupabase(true);
+        showToast('Conteúdo excluído do Supabase!', 'info');
         render();
       });
     }
-    function toggleExamGlobal() {
-      state.examUnlocked = !state.examUnlocked;
-      saveState();
+
+    function deleteQuestion(id) {
+      const q = state.questions.find(x => x.id === id);
+      if (!q) return;
+      askConfirm('Excluir Pergunta', 'Deseja excluir esta pergunta do banco Supabase?', async () => {
+        await sbFetch(`cfo_questions?id=eq.${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { 'Prefer': 'return=minimal' }
+        });
+        await syncAllFromSupabase(true);
+        showToast('Pergunta excluída do Supabase!', 'info');
+        render();
+      });
+    }
+
+    async function saveSettingsPatch(patchObj) {
+      await sbFetch('cfo_settings?id=eq.main', {
+        method: 'PATCH',
+        headers: { 'Prefer': 'return=minimal' },
+        body: JSON.stringify(patchObj)
+      });
+      await syncAllFromSupabase(true);
+    }
+
+    async function toggleExamGlobal() {
+      await saveSettingsPatch({ exam_unlocked: !state.examUnlocked });
       showToast(state.examUnlocked ? 'Prova desbloqueada!' : 'Prova bloqueada!', 'info');
       render();
     }
-    function updateExamCount(val) {
+
+    async function updateExamCount(val) {
       const n = Math.max(1, Math.min(Math.max(1, state.questions.length), Number(val) || 1));
-      state.examQuestionCount = n;
-      saveState();
-    }
-    function updatePassingGrade(val) {
-      const n = Math.max(0, Math.min(10, Number(val) || 0));
-      state.passingGrade = n;
-      saveState();
+      await saveSettingsPatch({ exam_question_count: n });
       render();
     }
-    function exportData() {
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'cfo-backup.json';
-      a.click();
-    }
-    function importData(e) {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const parsed = JSON.parse(reader.result);
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-          state = loadState();
-          showToast('Backup importado com sucesso!', 'success');
-          render();
-        } catch {
-          showToast('Arquivo JSON inválido.', 'error');
-        }
-      };
-      reader.readAsText(file);
+
+    async function updatePassingGrade(val) {
+      const n = Math.max(0, Math.min(10, Number(val) || 0));
+      await saveSettingsPatch({ passing_grade: n });
+      render();
     }
 
     function escapeHtml(str) {
@@ -1150,7 +1401,15 @@
       }[m]));
     }
 
-    render();
+    (async function init() {
+      if (hasSupabaseConfig()) {
+        const ok = await syncAllFromSupabase(false);
+        currentView = ok ? 'auth' : 'setup';
+      } else {
+        currentView = 'setup';
+      }
+      render();
+    })();
   </script>
 </body>
 </html>
