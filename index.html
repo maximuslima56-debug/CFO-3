@@ -106,6 +106,8 @@
     const LEADER_MASTER_PASS = '159642';
     const PDF_BUCKET = 'cfo-pdfs';
     const CFG_STORAGE_KEY = 'cfo_eb_supabase_cfg_v2';
+    const TOTAL_DAYS = 6;
+    const DAYS_ARRAY = [1, 2, 3, 4, 5, 6];
 
     let cfg = loadSupabaseConfig();
     let state = {
@@ -122,8 +124,8 @@
     let leaderTab = 'inscritos';
     let inscritosSubTab = 'solicitacoes';
     let selectedDay = 1;
-    let contentDayFilter = 0; // 0 = todos os dias, 1..7 = dia específico
-    let studentContentDayFilter = 0;
+    let contentDayFilter = 0; // 0 = todos os dias, 1..6 = dia específico
+    let studentSelectedDay = null; // null = mostra os 6 bloquinhos, 1..6 = mostra PDFs daquele dia
     let searchQuery = '';
     let activeExam = null;
     let antiCheatTriggered = false;
@@ -213,7 +215,7 @@
 
     function parseModuleDayAndTitle(rawTitulo) {
       const str = String(rawTitulo || '');
-      const match = str.match(/^\[DIA\s*([1-7])\]\s*(.*)$/i);
+      const match = str.match(/^\[DIA\s*([1-6])\]\s*(.*)$/i);
       if (match) {
         return { day: Number(match[1]), cleanTitle: match[2].trim() || str };
       }
@@ -221,7 +223,7 @@
     }
 
     function formatModuleTitle(day, cleanTitle) {
-      const d = Math.max(1, Math.min(7, Number(day) || 1));
+      const d = Math.max(1, Math.min(TOTAL_DAYS, Number(day) || 1));
       return `[DIA ${d}] ${String(cleanTitle || '').trim()}`;
     }
 
@@ -548,7 +550,7 @@
             <div class="text-center mb-6">
               <div class="flex justify-center mb-3">${getEmblemSVG(118)}</div>
               <h1 class="font-military text-3xl sm:text-4xl text-yellow-400 uppercase tracking-wider">Curso de Formação de Oficiais</h1>
-              <p class="text-sm text-stone-400 mt-1">Sistema Integrado de Instrução, Presença e Avaliação</p>
+              <p class="text-sm text-stone-400 mt-1">Sistema Integrado de Instrução, Presença e Avaliação (6 Dias)</p>
             </div>
 
             <div class="glass-card rounded-2xl overflow-hidden">
@@ -652,8 +654,8 @@
                   <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
                 </svg>
               </div>
-              <h3 class="font-military text-2xl text-stone-100 uppercase group-hover:text-yellow-400 transition">Conteúdo do Curso</h3>
-              <p class="text-sm text-stone-400 mt-2">Acesse os PDFs por dia e confirme a leitura de cada aula.</p>
+              <h3 class="font-military text-2xl text-stone-100 uppercase group-hover:text-yellow-400 transition">Conteúdos</h3>
+              <p class="text-sm text-stone-400 mt-2">Acesse os 6 dias de curso conforme forem desbloqueados pelo comando.</p>
             </button>
 
             <button type="button" onclick="tryStartExam()" class="glass-card rounded-2xl p-8 text-left border ${done ? 'border-emerald-500/35' : canTakeExam ? 'border-yellow-400/50 hover:border-yellow-300' : 'border-stone-700/70 opacity-80'} transition group">
@@ -672,51 +674,122 @@
       `;
     }
 
+    function openStudentDay(day) {
+      const unlockedForDay = state.modules.filter(m => Number(m.dia || 1) === day && m.desbloqueado);
+      if (unlockedForDay.length === 0) {
+        return showToast(`O Dia ${day} ainda está bloqueado pelo comando.`, 'warning');
+      }
+      studentSelectedDay = day;
+      render();
+    }
+
     function renderStudentContent() {
       const user = state.users.find(u => u.id === session.id) || session;
       const readSet = new Set(user.readModules || []);
       const allUnlocked = state.modules.filter(m => m.desbloqueado);
-      const filtered = studentContentDayFilter === 0
-        ? allUnlocked
-        : allUnlocked.filter(m => Number(m.dia || 1) === studentContentDayFilter);
+
+      // SE NENHUM DIA FOI CLICADO, MOSTRA OS 6 BLOQUINHOS (DIA 1 AO DIA 6)
+      if (!studentSelectedDay) {
+        return `
+          <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-8">
+            <button type="button" onclick="goBackStudent()" class="mb-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-sm font-semibold text-stone-200">
+              ← Voltar ao Painel
+            </button>
+            <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+              <div>
+                <h2 class="font-military text-3xl text-yellow-400 uppercase">Conteúdos do Curso (6 Dias)</h2>
+                <p class="text-xs text-stone-400 mt-1">Toque em um dia liberado para ver os PDFs daquele dia.</p>
+              </div>
+              <span class="text-xs font-bold px-3 py-1.5 rounded-lg bg-emerald-950/70 border border-emerald-500/30 text-emerald-300">
+                Lidos: ${readSet.size}/${allUnlocked.length}
+              </span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              ${DAYS_ARRAY.map(d => {
+                const dayUnlocked = state.modules.filter(m => Number(m.dia || 1) === d && m.desbloqueado);
+                const isUnlocked = dayUnlocked.length > 0;
+                const readInDay = dayUnlocked.filter(m => readSet.has(m.id)).length;
+                const allReadInDay = isUnlocked && readInDay === dayUnlocked.length;
+
+                return `
+                  <button type="button" onclick="openStudentDay(${d})"
+                    class="glass-card rounded-2xl p-6 text-left border transition flex flex-col justify-between min-h-[168px] ${
+                      isUnlocked
+                        ? (allReadInDay ? 'border-emerald-400/50 hover:border-emerald-300' : 'border-yellow-400/45 hover:border-yellow-300')
+                        : 'border-stone-800/90 opacity-65 hover:opacity-80 cursor-not-allowed'
+                    }">
+                    <div class="flex items-start justify-between gap-3 w-full">
+                      <div>
+                        <p class="text-[11px] font-bold uppercase tracking-widest ${isUnlocked ? 'text-yellow-400' : 'text-stone-500'}">Módulo ${d}</p>
+                        <h3 class="font-military text-3xl uppercase mt-0.5 ${isUnlocked ? 'text-stone-100' : 'text-stone-400'}">Dia ${d}</h3>
+                      </div>
+                      <div class="w-11 h-11 rounded-xl flex items-center justify-center border ${
+                        isUnlocked
+                          ? (allReadInDay ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300' : 'bg-yellow-500/15 border-yellow-400/40 text-yellow-300')
+                          : 'bg-stone-900 border-stone-700 text-stone-500'
+                      }">
+                        ${isUnlocked ? `
+                          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/>
+                          </svg>
+                        ` : `
+                          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                          </svg>
+                        `}
+                      </div>
+                    </div>
+
+                    <div class="mt-4 pt-3 border-t border-white/10 w-full">
+                      ${isUnlocked ? `
+                        <p class="text-xs font-bold ${allReadInDay ? 'text-emerald-400' : 'text-yellow-300'}">
+                          ${dayUnlocked.length} ${dayUnlocked.length === 1 ? 'PDF liberado' : 'PDFs liberados'} • ${readInDay}/${dayUnlocked.length} lido(s)
+                        </p>
+                      ` : `
+                        <p class="text-xs font-semibold text-stone-500 uppercase tracking-wider">Bloqueado pelo comando</p>
+                      `}
+                    </div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </main>
+        `;
+      }
+
+      // QUANDO O ALUNO CLICA EM UM DIA DESBLOQUEADO, MOSTRA APENAS OS PDFs DAQUELE DIA
+      const dayUnlockedModules = state.modules.filter(m => Number(m.dia || 1) === studentSelectedDay && m.desbloqueado);
 
       return `
         <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-8">
-          <button type="button" onclick="goBackStudent()" class="mb-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-sm font-semibold text-stone-200">
-            ← Voltar ao Painel
+          <button type="button" onclick="studentSelectedDay=null; render();" class="mb-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-sm font-semibold text-stone-200">
+            ← Voltar aos 6 Dias
           </button>
-          <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
-            <h2 class="font-military text-3xl text-yellow-400 uppercase">Conteúdo do Curso</h2>
+
+          <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+            <div>
+              <span class="inline-block text-[11px] font-bold uppercase px-2.5 py-0.5 rounded bg-yellow-500/15 text-yellow-300 border border-yellow-500/30 mb-1">
+                Dia ${studentSelectedDay} de ${TOTAL_DAYS}
+              </span>
+              <h2 class="font-military text-3xl text-yellow-400 uppercase">Materiais do Dia ${studentSelectedDay}</h2>
+            </div>
             <span class="text-xs font-bold px-3 py-1.5 rounded-lg bg-emerald-950/70 border border-emerald-500/30 text-emerald-300">
-              Lidos: ${readSet.size}/${allUnlocked.length}
+              ${dayUnlockedModules.filter(m => readSet.has(m.id)).length}/${dayUnlockedModules.length} lidos neste dia
             </span>
           </div>
 
-          <div class="flex flex-wrap gap-2 mb-6">
-            <button type="button" onclick="studentContentDayFilter=0; render();" class="px-3.5 py-1.5 rounded-xl text-xs font-bold uppercase ${studentContentDayFilter === 0 ? 'gold-btn' : 'bg-stone-900 border border-stone-700 text-stone-300'}">
-              Todos (${allUnlocked.length})
-            </button>
-            ${[1,2,3,4,5,6,7].map(d => `
-              <button type="button" onclick="studentContentDayFilter=${d}; render();" class="px-3.5 py-1.5 rounded-xl text-xs font-bold uppercase ${studentContentDayFilter === d ? 'gold-btn' : 'bg-stone-900 border border-stone-700 text-stone-300'}">
-                Dia ${d}
-              </button>
-            `).join('')}
-          </div>
-
-          ${filtered.length === 0 ? `
+          ${dayUnlockedModules.length === 0 ? `
             <div class="glass-card rounded-2xl p-8 text-center text-stone-400">
-              Nenhum conteúdo em PDF liberado para este filtro no momento.
+              Nenhum PDF liberado para o Dia ${studentSelectedDay} no momento.
             </div>
           ` : `
             <div class="space-y-4">
-              ${filtered.map(m => {
+              ${dayUnlockedModules.map(m => {
                 const isRead = readSet.has(m.id);
                 return `
                   <article class="glass-card rounded-2xl p-6 border ${isRead ? 'border-emerald-500/30' : 'border-yellow-500/20'} flex flex-wrap items-center justify-between gap-4">
                     <div>
-                      <span class="inline-block text-[11px] font-bold uppercase px-2.5 py-0.5 rounded bg-yellow-500/15 text-yellow-300 border border-yellow-500/30 mb-1.5">
-                        Dia ${m.dia || 1}
-                      </span>
                       <h3 class="font-military text-xl text-yellow-400 uppercase">${escapeHtml(m.titulo)}</h3>
                       <p class="text-xs text-stone-400 mt-1">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
                     </div>
@@ -824,8 +897,8 @@
     function renderLeaderPanel() {
       const tabs = [
         { id: 'inscritos', label: 'Lista de Inscritos' },
-        { id: 'presencas', label: 'Presenças (7 Dias)' },
-        { id: 'conteudo', label: 'Conteúdo' },
+        { id: 'presencas', label: 'Presenças (6 Dias)' },
+        { id: 'conteudo', label: 'Conteúdo (6 Dias)' },
         { id: 'prova', label: 'Prova' }
       ];
       return `
@@ -953,7 +1026,7 @@
           <div class="glass-card rounded-2xl p-6 space-y-6">
             <div class="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h3 class="font-military text-2xl text-yellow-400 uppercase">Controle de Presenças (7 Dias)</h3>
+                <h3 class="font-military text-2xl text-yellow-400 uppercase">Controle de Presenças (${TOTAL_DAYS} Dias)</h3>
                 <p class="text-xs text-stone-400">Selecione o dia de instrução e marque os guerreiros presentes.</p>
               </div>
               <div class="text-sm font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 px-4 py-2 rounded-xl">
@@ -962,7 +1035,7 @@
             </div>
 
             <div class="flex flex-wrap gap-2">
-              ${[1,2,3,4,5,6,7].map(d => `
+              ${DAYS_ARRAY.map(d => `
                 <button type="button" onclick="selectedDay=${d}; render();" class="px-4 py-2 rounded-xl text-sm font-bold transition ${selectedDay === d ? 'gold-btn' : 'bg-black/40 border border-stone-700 text-stone-300 hover:border-yellow-500/40'}">
                   Dia ${d}
                 </button>
@@ -979,13 +1052,13 @@
                 ${warriors.map(u => {
                   const pMap = u.presencas || {};
                   const isPresent = !!pMap[selectedDay];
-                  const totalP = [1,2,3,4,5,6,7].filter(d => pMap[d]).length;
-                  const pct = Math.round((totalP / 7) * 100);
+                  const totalP = DAYS_ARRAY.filter(d => pMap[d]).length;
+                  const pct = Math.round((totalP / TOTAL_DAYS) * 100);
                   return `
                     <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
                       <div class="min-w-[200px] flex-1">
                         <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
-                        <p class="text-xs text-stone-400">${escapeHtml(u.patente)}${u.kra ? ` • ${escapeHtml(u.kra)}` : ''} • <span class="text-yellow-400 font-semibold">${totalP}/7 presenças (${pct}%)</span></p>
+                        <p class="text-xs text-stone-400">${escapeHtml(u.patente)}${u.kra ? ` • ${escapeHtml(u.kra)}` : ''} • <span class="text-yellow-400 font-semibold">${totalP}/${TOTAL_DAYS} presenças (${pct}%)</span></p>
                         <div class="w-full max-w-xs h-1.5 bg-stone-800 rounded-full mt-2 overflow-hidden">
                           <div class="h-full bg-yellow-400" style="width:${pct}%"></div>
                         </div>
@@ -1008,6 +1081,25 @@
       return approvedWarriors.filter(u => (u.readModules || []).includes(moduleId));
     }
 
+    async function setDayModulesLock(day, unlock) {
+      const mods = state.modules.filter(m => Number(m.dia || 1) === day);
+      if (mods.length === 0) {
+        return showToast(`Não há PDFs cadastrados no Dia ${day} ainda.`, 'warning');
+      }
+      for (const m of mods) {
+        if (m.desbloqueado !== unlock) {
+          await sbFetch(`cfo_modules?id=eq.${encodeURIComponent(m.id)}`, {
+            method: 'PATCH',
+            headers: { 'Prefer': 'return=minimal' },
+            body: JSON.stringify({ desbloqueado: unlock })
+          });
+        }
+      }
+      await syncAllFromSupabase(true);
+      showToast(unlock ? `Dia ${day} desbloqueado para os alunos!` : `Dia ${day} bloqueado!`, 'success');
+      render();
+    }
+
     function renderTabConteudo() {
       const dayFiltered = contentDayFilter === 0
         ? state.modules
@@ -1018,12 +1110,12 @@
       return `
         <div class="space-y-6">
           <div class="glass-card rounded-2xl p-6 space-y-4">
-            <h3 class="font-military text-2xl text-yellow-400 uppercase">Adicionar Conteúdo por Dia (PDF no Supabase Storage)</h3>
+            <h3 class="font-military text-2xl text-yellow-400 uppercase">Adicionar Conteúdo por Dia (6 Dias)</h3>
             <form id="add-module-form" class="grid sm:grid-cols-3 gap-4 bg-black/30 p-4 rounded-xl border border-stone-800">
               <div>
                 <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Dia do Curso</label>
                 <select id="mod-dia" class="w-full px-4 py-2.5 rounded-xl bg-stone-950 border border-stone-700 focus:border-yellow-400 focus:outline-none text-sm text-stone-100">
-                  ${[1,2,3,4,5,6,7].map(d => `<option value="${d}">Dia ${d}</option>`).join('')}
+                  ${DAYS_ARRAY.map(d => `<option value="${d}">Dia ${d}</option>`).join('')}
                 </select>
               </div>
 
@@ -1049,12 +1141,34 @@
               </div>
             </form>
 
+            <!-- CONTROLE RÁPIDO POR BLOQUINHO (DIA 1 AO 6) -->
+            <div class="pt-2">
+              <p class="text-xs font-bold uppercase text-stone-400 mb-2">Controle Rápido dos 6 Dias (Bloquear / Desbloquear o Dia inteiro):</p>
+              <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                ${DAYS_ARRAY.map(d => {
+                  const modsDay = state.modules.filter(m => Number(m.dia || 1) === d);
+                  const unlockedDay = modsDay.filter(m => m.desbloqueado);
+                  const isOpen = unlockedDay.length > 0;
+                  return `
+                    <div class="p-3 rounded-xl bg-black/40 border ${isOpen ? 'border-emerald-500/40' : 'border-stone-800'} text-center space-y-2">
+                      <p class="font-military text-lg uppercase ${isOpen ? 'text-emerald-400' : 'text-stone-300'}">Dia ${d}</p>
+                      <p class="text-[10px] text-stone-400">${unlockedDay.length}/${modsDay.length} liberado(s)</p>
+                      <button type="button" onclick="setDayModulesLock(${d}, ${!isOpen})"
+                        class="w-full py-1.5 rounded-lg text-[10px] font-bold uppercase ${isOpen ? 'bg-red-900/80 hover:bg-red-700 text-red-100' : 'bg-emerald-600 hover:bg-emerald-500 text-white'}">
+                        ${isOpen ? 'Bloquear' : 'Liberar'}
+                      </button>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
             <div class="flex flex-wrap items-center gap-2 pt-2">
-              <span class="text-xs font-bold uppercase text-stone-400 mr-1">Filtrar por Dia:</span>
+              <span class="text-xs font-bold uppercase text-stone-400 mr-1">Filtrar lista por Dia:</span>
               <button type="button" onclick="contentDayFilter=0; render();" class="px-3 py-1.5 rounded-lg text-xs font-bold uppercase ${contentDayFilter === 0 ? 'gold-btn' : 'bg-stone-900 border border-stone-700 text-stone-300'}">
                 Todos (${state.modules.length})
               </button>
-              ${[1,2,3,4,5,6,7].map(d => `
+              ${DAYS_ARRAY.map(d => `
                 <button type="button" onclick="contentDayFilter=${d}; render();" class="px-3 py-1.5 rounded-lg text-xs font-bold uppercase ${contentDayFilter === d ? 'gold-btn' : 'bg-stone-900 border border-stone-700 text-stone-300'}">
                   Dia ${d}
                 </button>
@@ -1438,6 +1552,7 @@
           if (user.status !== 'aprovado') return showToast('Seu cadastro ainda aguarda aprovação de um líder.', 'warning');
           session = user;
           searchQuery = '';
+          studentSelectedDay = null;
           currentView = (user.role === 'master' || user.role === 'leader') ? 'leader' : 'student';
           render();
         };
@@ -1537,10 +1652,19 @@
       showToast('Dados sincronizados com o Supabase.', 'info');
     }
     function switchAuthTab(tab) { authTab = tab; render(); }
-    function logout() { session = null; activeExam = null; searchQuery = ''; currentView = 'auth'; render(); }
+    function logout() { session = null; activeExam = null; searchQuery = ''; studentSelectedDay = null; currentView = 'auth'; render(); }
     function setLeaderTab(tab) { leaderTab = tab; render(); }
-    async function openStudentContent() { await syncAllFromSupabase(true); currentView = 'student_content'; render(); }
-    function goBackStudent() { currentView = 'student'; render(); }
+    async function openStudentContent() {
+      await syncAllFromSupabase(true);
+      studentSelectedDay = null;
+      currentView = 'student_content';
+      render();
+    }
+    function goBackStudent() {
+      studentSelectedDay = null;
+      currentView = 'student';
+      render();
+    }
 
     async function toggleReadModule(moduleId) {
       const user = state.users.find(u => u.id === session.id) || session;
@@ -1723,99 +1847,4 @@
       for (const u of warriors) {
         const nextPresencas = buildPresencasPayload(u);
         nextPresencas[day] = true;
-        await sbFetch(`cfo_users?id=eq.${encodeURIComponent(u.id)}`, {
-          method: 'PATCH',
-          headers: { 'Prefer': 'return=minimal' },
-          body: JSON.stringify({ presencas: nextPresencas })
-        });
-      }
-      await syncAllFromSupabase(true);
-      showToast(`Todos marcados presentes no Dia ${day}!`, 'success');
-      render();
-    }
-
-    async function toggleModule(id) {
-      const m = state.modules.find(x => x.id === id);
-      if (!m) return;
-      await sbFetch(`cfo_modules?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: { 'Prefer': 'return=minimal' },
-        body: JSON.stringify({ desbloqueado: !m.desbloqueado })
-      });
-      await syncAllFromSupabase(true);
-      render();
-    }
-
-    function deleteModule(id) {
-      const m = state.modules.find(x => x.id === id);
-      if (!m) return;
-      askConfirm('Excluir Conteúdo', `Deseja excluir "${m.titulo}" do banco Supabase?`, async () => {
-        await sbFetch(`cfo_modules?id=eq.${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: { 'Prefer': 'return=minimal' }
-        });
-        await syncAllFromSupabase(true);
-        showToast('Conteúdo excluído do Supabase!', 'info');
-        render();
-      });
-    }
-
-    function deleteQuestion(id) {
-      const q = state.questions.find(x => x.id === id);
-      if (!q) return;
-      askConfirm('Excluir Pergunta', 'Deseja excluir esta pergunta do banco Supabase?', async () => {
-        await sbFetch(`cfo_questions?id=eq.${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: { 'Prefer': 'return=minimal' }
-        });
-        await syncAllFromSupabase(true);
-        showToast('Pergunta excluída do Supabase!', 'info');
-        render();
-      });
-    }
-
-    async function saveSettingsPatch(patchObj) {
-      await sbFetch('cfo_settings?id=eq.main', {
-        method: 'PATCH',
-        headers: { 'Prefer': 'return=minimal' },
-        body: JSON.stringify(patchObj)
-      });
-      await syncAllFromSupabase(true);
-    }
-
-    async function toggleExamGlobal() {
-      await saveSettingsPatch({ exam_unlocked: !state.examUnlocked });
-      showToast(state.examUnlocked ? 'Prova desbloqueada!' : 'Prova bloqueada!', 'info');
-      render();
-    }
-
-    async function updateExamCount(val) {
-      const n = Math.max(1, Math.min(Math.max(1, state.questions.length), Number(val) || 1));
-      await saveSettingsPatch({ exam_question_count: n });
-      render();
-    }
-
-    async function updatePassingGrade(val) {
-      const n = Math.max(0, Math.min(10, Number(val) || 0));
-      await saveSettingsPatch({ passing_grade: n });
-      render();
-    }
-
-    function escapeHtml(str) {
-      return String(str ?? '').replace(/[&<>"']/g, m => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-      }[m]));
-    }
-
-    (async function init() {
-      if (hasSupabaseConfig()) {
-        const ok = await syncAllFromSupabase(false);
-        currentView = ok ? 'auth' : 'setup';
-      } else {
-        currentView = 'setup';
-      }
-      render();
-    })();
-  </script>
-</body>
-</html>
+        await
