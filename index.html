@@ -105,7 +105,7 @@
     const LEADER_MASTER_LOGIN = 'Sr_Sagatinho';
     const LEADER_MASTER_PASS = '159642';
     const PDF_BUCKET = 'cfo-pdfs';
-    const CFG_STORAGE_KEY = 'cfo_eb_supabase_cfg_v1';
+    const CFG_STORAGE_KEY = 'cfo_eb_supabase_cfg_v2';
 
     let cfg = loadSupabaseConfig();
     let state = {
@@ -127,12 +127,21 @@
     let pendingPdfFile = null;
     let isSyncing = false;
 
+    function normalizeKey(rawKey) {
+      const trimmed = (rawKey || '').trim();
+      if (!trimmed) return '';
+      if (trimmed.startsWith('Sb_publishable_')) {
+        return 'sb_publishable_' + trimmed.slice('Sb_publishable_'.length);
+      }
+      return trimmed;
+    }
+
     function loadSupabaseConfig() {
       let savedKey = '';
       try {
         savedKey = localStorage.getItem(CFG_STORAGE_KEY) || '';
       } catch (e) {}
-      const key = (SUPABASE_ANON_KEY || savedKey || '').trim();
+      const key = normalizeKey(SUPABASE_ANON_KEY || savedKey);
       return {
         url: SUPABASE_PROJECT_URL.replace(/\/+$/, ''),
         anonKey: key
@@ -140,7 +149,7 @@
     }
 
     function saveSupabaseConfig(anonKey) {
-      const cleanKey = (anonKey || '').trim();
+      const cleanKey = normalizeKey(anonKey);
       try {
         localStorage.setItem(CFG_STORAGE_KEY, cleanKey);
       } catch (e) {}
@@ -419,7 +428,7 @@
             <form id="setup-form" class="space-y-4">
               <div>
                 <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Chave Pública (anon public / publishable key)</label>
-                <input id="setup-anon-key" type="text" required value="${escapeHtml(cfg.anonKey)}" placeholder="Cole aqui a chave pública do Supabase"
+                <input id="setup-anon-key" type="text" required autocapitalize="none" autocorrect="off" spellcheck="false" value="${escapeHtml(cfg.anonKey)}" placeholder="Cole aqui a chave pública do Supabase"
                   class="w-full px-4 py-3 rounded-xl bg-black/45 border border-stone-700 focus:border-yellow-400 focus:outline-none text-sm text-stone-100">
               </div>
               <p class="text-xs text-stone-400 bg-black/30 p-3 rounded-xl border border-stone-800">
