@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CFO • Curso de Formação de Oficiais - Exército Brasileiro</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --eb-dark: #0b100b;
+      --eb-olive: #141c13;
+      --eb-card: #1b2519;
+      --eb-border: #2e3e2a;
+      --eb-gold: #d4af37;
+      --eb-gold-light: #f3d56f;
+    }
+    body {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      background-color: var(--eb-dark);
+      background-image:
+        radial-gradient(circle at 15% 15%, rgba(212, 175, 55, 0.08), transparent 35%),
+        radial-gradient(circle at 85% 85%, rgba(46, 62, 42, 0.35), transparent 40%),
+        linear-gradient(rgba(255,255,255,0.015) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.015) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+      color: #f4f5f0;
+      min-height: 100vh;
+    }
+    .font-military {
+      font-family: 'Oswald', sans-serif;
+      letter-spacing: 0.05em;
+    }
+    .glass-card {
+      background: rgba(23, 32, 22, 0.88);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(212, 175, 55, 0.22);
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+    }
+    .gold-btn {
+      background: linear-gradient(135deg, #d4af37 0%, #b88e1d 100%);
+      color: #0b100b;
+      transition: all 0.2s ease;
+    }
+    .gold-btn:hover {
+      background: linear-gradient(135deg, #f3d56f 0%, #d4af37 100%);
+      transform: translateY(-1px);
+      box-shadow: 0 8px 20px rgba(212, 175, 55, 0.28);
+    }
+    .no-select {
+      user-select: none;
+      -webkit-user-select: none;
+    }
+  </style>
+</head>
+<body class="antialiased">
+
+  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm"></div>
+
+  <div id="confirm-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div class="glass-card rounded-2xl max-w-md w-full p-6 border border-yellow-500/30">
+      <h3 id="confirm-title" class="font-military text-2xl text-yellow-400 uppercase mb-2">Confirmar Ação</h3>
+      <p id="confirm-msg" class="text-sm text-stone-300 mb-6"></p>
+      <div class="flex justify-end gap-3">
+        <button id="confirm-cancel" type="button" class="px-4 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-200 text-sm font-semibold">Cancelar</button>
+        <button id="confirm-ok" type="button" class="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-sm font-bold">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL DE VISUALIZAÇÃO DE PDF -->
+  <div id="pdf-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+    <div class="glass-card rounded-2xl max-w-5xl w-full h-[88vh] flex flex-col border border-yellow-500/35 overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-yellow-500/20 flex items-center justify-between gap-4 bg-[#0d130c]">
+        <div>
+          <h3 id="pdf-modal-title" class="font-military text-xl text-yellow-400 uppercase">Material da Aula (PDF)</h3>
+          <p id="pdf-modal-sub" class="text-xs text-stone-400"></p>
+        </div>
+        <button type="button" onclick="closePdfModal()" class="px-4 py-1.5 rounded-lg bg-stone-800 hover:bg-red-900/80 border border-stone-700 text-xs font-bold uppercase text-stone-200">
+          Fechar
+        </button>
+      </div>
+      <div class="flex-1 bg-stone-950 p-2">
+        <iframe id="pdf-viewer-frame" class="w-full h-full rounded-xl bg-white" title="Visualizador de PDF"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <div id="app" class="min-h-screen flex flex-col"></div>
+
+  <script>
+    // SEM CONTEÚDOS OU PERGUNTAS PRÉ-DEFINIDAS DO RP: COMEÇA ZERADO PARA VOCÊ CADASTRAR TUDO
+    const DEFAULT_QUESTIONS = [];
+    const DEFAULT_MODULES = [];
+
+    const STORAGE_KEY = 'cfo_eb_pro_v3_rp';
+    const LEADER_MASTER_LOGIN = 'Sr_Sagatinho';
+    const LEADER_MASTER_PASS = '159642';
+
+    let state = loadState();
+    let session = null;
+    let currentView = 'auth';
+    let authTab = 'login';
+    let leaderTab = 'inscritos';
+    let inscritosSubTab = 'solicitacoes';
+    let selectedDay = 1;
+    let activeExam = null;
+    let antiCheatTriggered = false;
+    let pendingPdfData = null; // { name, dataUrl }
+
+    function loadState() {
+      let data = null;
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) data = JSON.parse(raw);
+      } catch (e) {
+        data = null;
+      }
+      if (!data || typeof data !== 'object') {
+        data = {
+          users: [],
+          modules: [],
+          questions: [],
+          examUnlocked: false,
+          examQuestionCount: 1,
+          passingGrade: 7.0
+        };
+      }
+      if (!Array.isArray(data.users)) data.users = [];
+      if (!Array.isArray(data.modules)) data.modules = [];
+      if (!Array.isArray(data.questions)) data.questions = [];
+      if (typeof data.examUnlocked !== 'boolean') data.examUnlocked = false;
+      if (!data.examQuestionCount || data.examQuestionCount < 1) data.examQuestionCount = 1;
+      if (typeof data.passingGrade !== 'number') data.passingGrade = 7.0;
+
+      const idx = data.users.findIndex(u =>
+        (u.login || '').trim().toLowerCase() === LEADER_MASTER_LOGIN.toLowerCase()
+      );
+      if (idx === -1) {
+        data.users.unshift({
+          id: 'master_sagatinho',
+          nome: 'Sr. Sagatinho',
+          login: LEADER_MASTER_LOGIN,
+          senha: LEADER_MASTER_PASS,
+          role: 'master',
+          patente: 'Organizador Líder',
+          status: 'aprovado',
+          presencas: {},
+          examResult: null,
+          createdAt: new Date().toISOString()
+        });
+      } else {
+        data.users[idx].login = LEADER_MASTER_LOGIN;
+        data.users[idx].senha = LEADER_MASTER_PASS;
+        data.users[idx].role = 'master';
+        data.users[idx].status = 'aprovado';
+        data.users[idx].patente = 'Organizador Líder';
+      }
+
+      saveState(data);
+      return data;
+    }
+
+    function saveState(nextState = state) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+      } catch (err) {
+        showToast('Atenção: o tamanho total do PDF excedeu o limite de armazenamento local do navegador.', 'warning');
+      }
+    }
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const colors = {
+        success: 'border-emerald-500/60 bg-emerald-950/90 text-emerald-100',
+        error: 'border-red-500/60 bg-red-950/90 text-red-100',
+        warning: 'border-yellow-500/60 bg-yellow-950/90 text-yellow-100',
+        info: 'border-yellow-500/40 bg-stone-900/95 text-stone-100'
+      };
+      const el = document.createElement('div');
+      el.className = `px-4 py-3 rounded-xl border text-sm font-medium shadow-xl transition-all duration-300 ${colors[type] || colors.info}`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 300);
+      }, 3600);
+    }
+
+    function askConfirm(title, message, onConfirm) {
+      const modal = document.getElementById('confirm-modal');
+      document.getElementById('confirm-title').textContent = title;
+      document.getElementById('confirm-msg').textContent = message;
+      modal.classList.remove('hidden');
+
+      const cancelBtn = document.getElementById('confirm-cancel');
+      const okBtn = document.getElementById('confirm-ok');
+
+      const close = () => {
+        modal.classList.add('hidden');
+        cancelBtn.onclick = null;
+        okBtn.onclick = null;
+      };
+      cancelBtn.onclick = close;
+      okBtn.onclick = () => {
+        close();
+        onConfirm();
+      };
+    }
+
+    function openPdfModal(mod) {
+      if (!mod || !mod.pdfDataUrl) return;
+      document.getElementById('pdf-modal-title').textContent = mod.titulo;
+      document.getElementById('pdf-modal-sub').textContent = `Arquivo: ${mod.pdfName || 'material.pdf'}`;
+      document.getElementById('pdf-viewer-frame').src = mod.pdfDataUrl;
+      document.getElementById('pdf-modal').classList.remove('hidden');
+    }
+
+    function closePdfModal() {
+      document.getElementById('pdf-viewer-frame').src = '';
+      document.getElementById('pdf-modal').classList.add('hidden');
+    }
+
+    function getEmblemSVG(size = 110) {
+      return `
+      <svg width="${size}" height="${size}" viewBox="0 0 220 220" xmlns="http://www.w3.org/2000/svg" class="drop-shadow-[0_10px_25px_rgba(212,175,55,0.28)]">
+        <defs>
+          <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#fceabb"/>
+            <stop offset="45%" stop-color="#d4af37"/>
+            <stop offset="100%" stop-color="#8a6d1c"/>
+          </linearGradient>
+          <linearGradient id="shieldBg" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#223120"/>
+            <stop offset="100%" stop-color="#0d130c"/>
+          </linearGradient>
+          <linearGradient id="bladeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#cbd5e1"/>
+            <stop offset="50%" stop-color="#f8fafc"/>
+            <stop offset="100%" stop-color="#94a3b8"/>
+          </linearGradient>
+        </defs>
+
+        <g transform="translate(110,108)">
+          <g transform="rotate(-40)">
+            <rect x="-3" y="-88" width="6" height="122" rx="2" fill="url(#bladeGrad)"/>
+            <polygon points="-3,-88 0,-102 3,-88" fill="#f8fafc"/>
+            <rect x="-15" y="28" width="30" height="6" rx="2" fill="url(#goldGrad)"/>
+            <rect x="-4" y="34" width="8" height="22" rx="2" fill="#3a2e10"/>
+            <circle cx="0" cy="59" r="5" fill="url(#goldGrad)"/>
+          </g>
+          <g transform="rotate(40)">
+            <rect x="-3" y="-88" width="6" height="122" rx="2" fill="url(#bladeGrad)"/>
+            <polygon points="-3,-88 0,-102 3,-88" fill="#f8fafc"/>
+            <rect x="-15" y="28" width="30" height="6" rx="2" fill="url(#goldGrad)"/>
+            <rect x="-4" y="34" width="8" height="22" rx="2" fill="#3a2e10"/>
+            <circle cx="0" cy="59" r="5" fill="url(#goldGrad)"/>
+          </g>
+        </g>
+
+        <path d="M110 20 L176 42 L170 118 C166 154 142 178 110 192 C78 178 54 154 50 118 L44 42 Z"
+              fill="url(#shieldBg)" stroke="url(#goldGrad)" stroke-width="5"/>
+        <path d="M110 30 L166 49 L161 115 C158 146 137 167 110 179 C83 167 62 146 59 115 L54 49 Z"
+              fill="none" stroke="url(#goldGrad)" stroke-width="1.5" opacity="0.65"/>
+
+        <g fill="url(#goldGrad)">
+          <polygon points="86,47 88.5,53 95,53 89.8,57 91.8,63 86,59.2 80.2,63 82.2,57 77,53 83.5,53"/>
+          <polygon points="110,41 113,48 120.5,48 114.5,52.5 116.8,59.5 110,55 103.2,59.5 105.5,52.5 99.5,48 107,48"/>
+          <polygon points="134,47 136.5,53 143,53 137.8,57 139.8,63 134,59.2 128.2,63 130.2,57 125,53 131.5,53"/>
+        </g>
+
+        <path d="M110 110 C95 102 74 92 64 96 C70 105 79 110 86 112 C75 113 69 116 66 121 C76 124 91 122 104 118 Z" fill="url(#goldGrad)" opacity="0.95"/>
+        <path d="M110 110 C125 102 146 92 156 96 C150 105 141 110 134 112 C145 113 151 116 154 121 C144 124 129 122 116 118 Z" fill="url(#goldGrad)" opacity="0.95"/>
+
+        <g transform="translate(110, 108)">
+          <polygon points="0,-42 5,-25 4,14 -4,14 -5,-25" fill="url(#bladeGrad)"/>
+          <line x1="0" y1="-40" x2="0" y2="14" stroke="#64748b" stroke-width="1"/>
+          <rect x="-12" y="13" width="24" height="5" rx="1.5" fill="url(#goldGrad)"/>
+          <rect x="-3.5" y="18" width="7" height="17" rx="1.5" fill="#3a2e10"/>
+          <circle cx="0" cy="38" r="4" fill="url(#goldGrad)"/>
+        </g>
+
+        <path d="M26 172 Q110 206 194 172 L188 196 Q110 226 32 196 Z" fill="#10180f" stroke="url(#goldGrad)" stroke-width="2.5"/>
+        <text x="110" y="191" text-anchor="middle" fill="#f3d56f" font-family="Oswald, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">CFO • EXÉRCITO BRASILEIRO</text>
+      </svg>`;
+    }
+
+    function handleExamViolation(reason) {
+      if (currentView !== 'student_exam' || !activeExam || antiCheatTriggered) return;
+      antiCheatTriggered = true;
+      finishExam(true, reason);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) handleExamViolation('Saída da aba ou minimização da tela');
+    });
+    window.addEventListener('blur', () => {
+      handleExamViolation('Perda de foco da janela');
+    });
+
+    function render() {
+      const app = document.getElementById('app');
+      if (currentView === 'auth') app.innerHTML = renderAuth();
+      else if (currentView === 'student') app.innerHTML = renderHeader() + renderStudentHome();
+      else if (currentView === 'student_content') app.innerHTML = renderHeader() + renderStudentContent();
+      else if (currentView === 'student_exam') app.innerHTML = renderStudentExam();
+      else if (currentView === 'leader') app.innerHTML = renderHeader() + renderLeaderPanel();
+      bindEvents();
+    }
+
+    function renderHeader() {
+      const isLeader = session.role === 'master' || session.role === 'leader';
+      return `
+        <header class="sticky top-0 z-30 border-b border-yellow-500/20 bg-[#0d130c]/90 backdrop-blur-md">
+          <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+              ${getEmblemSVG(46)}
+              <div>
+                <h1 class="font-military text-xl sm:text-2xl text-yellow-400 leading-none uppercase">CFO • Exército Brasileiro</h1>
+                <p class="text-[11px] text-stone-400 uppercase tracking-widest mt-0.5">${isLeader ? 'Painel de Comando e Gestão' : 'Portal do Guerreiro'}</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-3">
+              <div class="text-right hidden sm:block">
+                <p class="text-sm font-bold text-stone-100 leading-tight">${escapeHtml(session.nome)}</p>
+                <p class="text-xs text-yellow-400/90">${escapeHtml(session.patente)}</p>
+              </div>
+              <button type="button" onclick="logout()" class="px-3.5 py-2 rounded-lg bg-stone-800 hover:bg-red-900/70 border border-stone-700 hover:border-red-500/50 text-xs font-bold uppercase tracking-wider text-stone-200 transition">
+                Sair
+              </button>
+            </div>
+          </div>
+        </header>
+      `;
+    }
+
+    function renderAuth() {
+      return `
+        <main class="flex-1 flex items-center justify-center p-4 py-10">
+          <div class="w-full max-w-md">
+            <div class="text-center mb-6">
+              <div class="flex justify-center mb-3">${getEmblemSVG(118)}</div>
+              <h1 class="font-military text-3xl sm:text-4xl text-yellow-400 uppercase tracking-wider">Curso de Formação de Oficiais</h1>
+              <p class="text-sm text-stone-400 mt-1">Sistema Integrado de Instrução, Presença e Avaliação</p>
+            </div>
+
+            <div class="glass-card rounded-2xl overflow-hidden">
+              <div class="grid grid-cols-2 border-b border-yellow-500/20">
+                <button type="button" onclick="switchAuthTab('login')" class="py-3.5 font-military text-lg uppercase tracking-wider transition ${authTab === 'login' ? 'bg-yellow-500/15 text-yellow-400 border-b-2 border-yellow-400' : 'text-stone-400 hover:text-stone-200'}">
+                  Entrar
+                </button>
+                <button type="button" onclick="switchAuthTab('register')" class="py-3.5 font-military text-lg uppercase tracking-wider transition ${authTab === 'register' ? 'bg-yellow-500/15 text-yellow-400 border-b-2 border-yellow-400' : 'text-stone-400 hover:text-stone-200'}">
+                  Cadastrar-se
+                </button>
+              </div>
+
+              <div class="p-6">
+                ${authTab === 'login' ? `
+                  <form id="login-form" class="space-y-4">
+                    <div>
+                      <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Login / Usuário</label>
+                      <input id="login-user" type="text" required placeholder="Digite seu login"
+                        class="w-full px-4 py-3 rounded-xl bg-black/40 border border-stone-700 focus:border-yellow-400 focus:outline-none text-stone-100 placeholder-stone-500">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Senha</label>
+                      <input id="login-pass" type="password" required placeholder="Digite sua senha"
+                        class="w-full px-4 py-3 rounded-xl bg-black/40 border border-stone-700 focus:border-yellow-400 focus:outline-none text-stone-100 placeholder-stone-500">
+                    </div>
+                    <button type="submit" class="w-full gold-btn py-3.5 rounded-xl font-military text-lg uppercase tracking-wider font-bold mt-2">
+                      Acessar Sistema
+                    </button>
+                  </form>
+                ` : `
+                  <form id="register-form" class="space-y-3.5">
+                    <div>
+                      <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1">Nome de Guerra / Completo</label>
+                      <input id="reg-nome" type="text" required placeholder="Ex: Soldado RP"
+                        class="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-stone-700 focus:border-yellow-400 focus:outline-none text-stone-100">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1">Login (Usuário)</label>
+                      <input id="reg-login" type="text" required placeholder="Ex: Guerreiro_RP"
+                        class="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-stone-700 focus:border-yellow-400 focus:outline-none text-stone-100">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1">Senha</label>
+                      <input id="reg-pass" type="password" required placeholder="Crie uma senha"
+                        class="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-stone-700 focus:border-yellow-400 focus:outline-none text-stone-100">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1">Função / Inscrição</label>
+                      <select id="reg-role" class="w-full px-4 py-2.5 rounded-xl bg-[#121a11] border border-stone-700 focus:border-yellow-400 focus:outline-none text-stone-100">
+                        <option value="student_privado">Guerreiro • Soldado / Privado</option>
+                        <option value="student_sargento">Guerreiro • Sargento</option>
+                        <option value="leader">Líder / Organizador do Curso</option>
+                      </select>
+                    </div>
+                    <p class="text-[11px] text-stone-400 bg-black/30 p-2.5 rounded-lg border border-stone-800">
+                      Sua inscrição ficará na fila de <strong class="text-yellow-400">Solicitações de Inscrição</strong> até ser aprovada por um líder.
+                    </p>
+                    <button type="submit" class="w-full gold-btn py-3 rounded-xl font-military text-lg uppercase tracking-wider font-bold">
+                      Enviar Inscrição
+                    </button>
+                  </form>
+                `}
+              </div>
+            </div>
+          </div>
+        </main>
+      `;
+    }
+
+    function renderStudentHome() {
+      const user = state.users.find(u => u.id === session.id) || session;
+      const done = !!user.examResult;
+      const canTakeExam = state.examUnlocked && !done && state.questions.length > 0;
+
+      return `
+        <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-12 flex flex-col justify-center">
+          <div class="text-center mb-10">
+            <h2 class="font-military text-3xl text-yellow-400 uppercase">Bem-vindo, ${escapeHtml(user.nome)}</h2>
+            <p class="text-stone-400 text-sm mt-1">Selecione uma das opções abaixo para prosseguir no curso.</p>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-6">
+            <button type="button" onclick="openStudentContent()" class="glass-card rounded-2xl p-8 text-left border border-yellow-500/25 hover:border-yellow-400 transition group">
+              <div class="w-14 h-14 rounded-xl bg-yellow-500/15 border border-yellow-500/30 flex items-center justify-center mb-5 text-yellow-400 group-hover:scale-105 transition">
+                <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
+                </svg>
+              </div>
+              <h3 class="font-military text-2xl text-stone-100 uppercase group-hover:text-yellow-400 transition">Conteúdo do Curso</h3>
+              <p class="text-sm text-stone-400 mt-2">Acesse os PDFs das aulas liberados pelo comando.</p>
+            </button>
+
+            <button type="button" onclick="tryStartExam()" class="glass-card rounded-2xl p-8 text-left border ${done ? 'border-emerald-500/35' : canTakeExam ? 'border-yellow-400/50 hover:border-yellow-300' : 'border-stone-700/70 opacity-80'} transition group">
+              <div class="w-14 h-14 rounded-xl ${done ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400' : canTakeExam ? 'bg-yellow-500/15 border-yellow-500/30 text-yellow-400' : 'bg-stone-800 border-stone-700 text-stone-400'} border flex items-center justify-center mb-5 group-hover:scale-105 transition">
+                <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                </svg>
+              </div>
+              <h3 class="font-military text-2xl text-stone-100 uppercase group-hover:text-yellow-400 transition">Fazer a Prova</h3>
+              <p class="text-sm mt-2 ${done ? 'text-emerald-400 font-semibold' : canTakeExam ? 'text-yellow-300 font-semibold' : 'text-stone-400'}">
+                ${done ? 'Prova finalizada, aguarde o resultado do comando.' : canTakeExam ? 'Prova liberada! Clique para iniciar (não saia da tela).' : 'Prova bloqueada ou sem perguntas no momento.'}
+              </p>
+            </button>
+          </div>
+        </main>
+      `;
+    }
+
+    function renderStudentContent() {
+      const unlocked = state.modules.filter(m => m.desbloqueado);
+      return `
+        <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-8">
+          <button type="button" onclick="goBackStudent()" class="mb-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-sm font-semibold text-stone-200">
+            ← Voltar ao Painel
+          </button>
+          <h2 class="font-military text-3xl text-yellow-400 uppercase mb-6">Conteúdo do Curso</h2>
+          ${unlocked.length === 0 ? `
+            <div class="glass-card rounded-2xl p-8 text-center text-stone-400">
+              Nenhum conteúdo em PDF foi liberado pelo comando ainda.
+            </div>
+          ` : `
+            <div class="space-y-4">
+              ${unlocked.map(m => `
+                <article class="glass-card rounded-2xl p-6 border border-yellow-500/20 flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h3 class="font-military text-xl text-yellow-400 uppercase">${escapeHtml(m.titulo)}</h3>
+                    <p class="text-xs text-stone-400 mt-1">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
+                  </div>
+                  <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="gold-btn px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider">
+                    Abrir PDF da Aula
+                  </button>
+                </article>
+              `).join('')}
+            </div>
+          `}
+        </main>
+      `;
+    }
+
+    function renderStudentExam() {
+      if (!activeExam) return '';
+      return `
+        <main class="min-h-screen max-w-3xl mx-auto px-4 py-8 no-select">
+          <div class="glass-card rounded-2xl p-6 border border-red-500/40 mb-6 flex items-center justify-between gap-4">
+            <div>
+              <h2 class="font-military text-2xl text-yellow-400 uppercase">Prova Oficial • CFO</h2>
+              <p class="text-xs text-red-400 font-bold uppercase mt-1">⚠ Atenção: sair da aba ou minimizar encerrará a prova imediatamente!</p>
+            </div>
+            <span class="px-3 py-1.5 rounded-lg bg-red-950/80 border border-red-500/40 text-red-300 text-xs font-bold uppercase">Monitorado</span>
+          </div>
+
+          <div class="space-y-5">
+            ${activeExam.questions.map((q, idx) => `
+              <div class="glass-card rounded-2xl p-6 border border-yellow-500/20">
+                <p class="font-bold text-stone-100 mb-4"><span class="text-yellow-400 font-military text-lg mr-2">${idx + 1}.</span>${escapeHtml(q.enunciado)}</p>
+                <div class="space-y-2.5">
+                  ${q.opcoes.map((opt, oIdx) => {
+                    const checked = activeExam.answers[q.id] === oIdx;
+                    return `
+                      <label onclick="selectAnswer('${q.id}', ${oIdx})" class="flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${checked ? 'bg-yellow-500/15 border-yellow-400 text-yellow-100' : 'bg-black/30 border-stone-800 hover:border-stone-600 text-stone-300'}">
+                        <input type="radio" name="q_${q.id}" ${checked ? 'checked' : ''} class="mt-1 accent-yellow-400">
+                        <span class="text-sm">${escapeHtml(opt)}</span>
+                      </label>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="mt-8 flex justify-end">
+            <button type="button" onclick="finishExam(false)" class="gold-btn px-8 py-4 rounded-xl font-military text-xl uppercase tracking-wider font-bold">
+              Finalizar e Enviar Prova
+            </button>
+          </div>
+        </main>
+      `;
+    }
+
+    function renderLeaderPanel() {
+      const tabs = [
+        { id: 'inscritos', label: 'Lista de Inscritos' },
+        { id: 'presencas', label: 'Presenças (7 Dias)' },
+        { id: 'conteudo', label: 'Conteúdo' },
+        { id: 'prova', label: 'Prova' }
+      ];
+      return `
+        <main class="flex-1 max-w-6xl w-full mx-auto px-4 py-6">
+          <div class="flex flex-wrap gap-2 mb-6 border-b border-yellow-500/20 pb-3">
+            ${tabs.map(t => `
+              <button type="button" onclick="setLeaderTab('${t.id}')" class="px-5 py-2.5 rounded-xl font-military text-base uppercase tracking-wider transition ${leaderTab === t.id ? 'gold-btn font-bold' : 'bg-stone-900/90 text-stone-300 border border-stone-800 hover:border-yellow-500/40'}">
+                ${t.label}
+              </button>
+            `).join('')}
+          </div>
+
+          ${leaderTab === 'inscritos' ? renderTabInscritos() : ''}
+          ${leaderTab === 'presencas' ? renderTabPresencas() : ''}
+          ${leaderTab === 'conteudo' ? renderTabConteudo() : ''}
+          ${leaderTab === 'prova' ? renderTabProva() : ''}
+        </main>
+      `;
+    }
+
+    function renderTabInscritos() {
+      const pending = state.users.filter(u => u.status === 'pendente');
+      const approved = state.users.filter(u => u.status === 'aprovado' && u.role !== 'master');
+
+      return `
+        <div class="space-y-6">
+          <div class="flex flex-wrap gap-2">
+            <button type="button" onclick="inscritosSubTab='solicitacoes'; render();" class="px-4 py-2 rounded-lg text-sm font-bold ${inscritosSubTab === 'solicitacoes' ? 'bg-yellow-500/20 text-yellow-400 border border-yellow-400/50' : 'bg-stone-900 text-stone-400 border border-stone-800'}">
+              Solicitações de Inscrição (${pending.length})
+            </button>
+            <button type="button" onclick="inscritosSubTab='aprovados'; render();" class="px-4 py-2 rounded-lg text-sm font-bold ${inscritosSubTab === 'aprovados' ? 'bg-yellow-500/20 text-yellow-400 border border-yellow-400/50' : 'bg-stone-900 text-stone-400 border border-stone-800'}">
+              Inscrições (${approved.length})
+            </button>
+          </div>
+
+          ${inscritosSubTab === 'solicitacoes' ? `
+            <div class="glass-card rounded-2xl p-6">
+              <h3 class="font-military text-2xl text-yellow-400 uppercase mb-4">Solicitações Pendentes</h3>
+              ${pending.length === 0 ? `<p class="text-sm text-stone-400">Nenhuma solicitação aguardando aprovação.</p>` : `
+                <div class="space-y-3">
+                  ${pending.map(u => {
+                    const needsMaster = u.role === 'leader' && session.role !== 'master';
+                    return `
+                      <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
+                        <div>
+                          <p class="font-bold text-stone-100">${escapeHtml(u.nome)} <span class="text-xs text-stone-400">(@${escapeHtml(u.login)})</span></p>
+                          <p class="text-xs text-yellow-400">${escapeHtml(u.patente)} ${u.role === 'leader' ? '• Requer autorização do Organizador Líder' : ''}</p>
+                        </div>
+                        <div class="flex gap-2">
+                          ${needsMaster ? `<span class="text-xs text-stone-400 italic">Apenas Sr_Sagatinho autoriza líderes</span>` : `
+                            <button type="button" onclick="approveUser('${u.id}')" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold uppercase">Aprovar</button>
+                            <button type="button" onclick="deleteUser('${u.id}')" class="px-4 py-1.5 rounded-lg bg-red-900/80 hover:bg-red-700 text-red-100 text-xs font-bold uppercase">Recusar</button>
+                          `}
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `}
+            </div>
+          ` : `
+            <div class="glass-card rounded-2xl p-6">
+              <h3 class="font-military text-2xl text-yellow-400 uppercase mb-4">Inscrições Aprovadas</h3>
+              ${approved.length === 0 ? `<p class="text-sm text-stone-400">Nenhum inscrito aprovado ainda.</p>` : `
+                <div class="space-y-3">
+                  ${approved.map(u => `
+                    <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
+                      <div>
+                        <p class="font-bold text-stone-100">${escapeHtml(u.nome)} <span class="text-xs text-stone-400">(@${escapeHtml(u.login)})</span></p>
+                        <p class="text-xs text-yellow-400">${escapeHtml(u.patente)} ${u.examResult ? `• Prova: ${u.examResult.nota.toFixed(1)}` : '• Prova pendente'}</p>
+                      </div>
+                      <div class="flex flex-wrap gap-2">
+                        ${u.examResult ? `
+                          <button type="button" onclick="resetUserExam('${u.id}')" class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">
+                            Excluir Prova / Liberar de Novo
+                          </button>
+                        ` : ''}
+                        ${(u.role === 'leader' && session.role !== 'master') ? '' : `
+                          <button type="button" onclick="deleteUser('${u.id}')" class="px-3.5 py-1.5 rounded-lg bg-red-900/80 hover:bg-red-700 text-red-100 text-xs font-bold uppercase">
+                            Excluir Cadastro
+                          </button>
+                        `}
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              `}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderTabPresencas() {
+      const warriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
+      const presentCount = warriors.filter(u => u.presencas && u.presencas[selectedDay]).length;
+      return `
+        <div class="glass-card rounded-2xl p-6 space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 class="font-military text-2xl text-yellow-400 uppercase">Controle de Presenças (7 Dias)</h3>
+              <p class="text-xs text-stone-400">Selecione o dia de instrução e marque os guerreiros presentes.</p>
+            </div>
+            <div class="text-sm font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 px-4 py-2 rounded-xl">
+              Dia ${selectedDay}: ${presentCount}/${warriors.length} presentes
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            ${[1,2,3,4,5,6,7].map(d => `
+              <button type="button" onclick="selectedDay=${d}; render();" class="px-4 py-2 rounded-xl text-sm font-bold transition ${selectedDay === d ? 'gold-btn' : 'bg-black/40 border border-stone-700 text-stone-300 hover:border-yellow-500/40'}">
+                Dia ${d}
+              </button>
+            `).join('')}
+          </div>
+
+          ${warriors.length === 0 ? `<p class="text-sm text-stone-400">Nenhum guerreiro aprovado para chamada.</p>` : `
+            <div class="flex justify-end">
+              <button type="button" onclick="markAllPresent(${selectedDay})" class="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold uppercase">
+                Marcar Todos Presentes (Dia ${selectedDay})
+              </button>
+            </div>
+            <div class="space-y-3">
+              ${warriors.map(u => {
+                const pMap = u.presencas || {};
+                const isPresent = !!pMap[selectedDay];
+                const totalP = [1,2,3,4,5,6,7].filter(d => pMap[d]).length;
+                const pct = Math.round((totalP / 7) * 100);
+                return `
+                  <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
+                    <div class="min-w-[200px] flex-1">
+                      <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
+                      <p class="text-xs text-stone-400">${escapeHtml(u.patente)} • <span class="text-yellow-400 font-semibold">${totalP}/7 presenças (${pct}%)</span></p>
+                      <div class="w-full max-w-xs h-1.5 bg-stone-800 rounded-full mt-2 overflow-hidden">
+                        <div class="h-full bg-yellow-400" style="width:${pct}%"></div>
+                      </div>
+                    </div>
+                    <button type="button" onclick="togglePresence('${u.id}', ${selectedDay})" class="px-4 py-2 rounded-xl text-xs font-bold uppercase border transition ${isPresent ? 'bg-emerald-600 border-emerald-400 text-white' : 'bg-stone-800 border-stone-700 text-stone-300 hover:border-yellow-400'}">
+                      ${isPresent ? '✓ Presente' : 'Marcar Presença'}
+                    </button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderTabConteudo() {
+      const unlocked = state.modules.filter(m => m.desbloqueado);
+      const locked = state.modules.filter(m => !m.desbloqueado);
+
+      return `
+        <div class="space-y-6">
+          <!-- ADICIONAR CONTEÚDO (TÍTULO + IMPORTAR PDF) -->
+          <div class="glass-card rounded-2xl p-6 space-y-4">
+            <h3 class="font-military text-2xl text-yellow-400 uppercase">Adicionar Conteúdo (PDF)</h3>
+            <form id="add-module-form" class="grid sm:grid-cols-2 gap-4 bg-black/30 p-4 rounded-xl border border-stone-800">
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Título do Conteúdo</label>
+                <input id="mod-titulo" type="text" required placeholder="Ex: Apresentação de Base e QTHs"
+                  class="w-full px-4 py-2.5 rounded-xl bg-stone-950 border border-stone-700 focus:border-yellow-400 focus:outline-none text-sm text-stone-100">
+              </div>
+
+              <div>
+                <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">PDF da Aula</label>
+                <label class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 border border-yellow-500/35 cursor-pointer text-sm text-yellow-300 font-semibold">
+                  <span id="pdf-selected-label">${pendingPdfData ? escapeHtml(pendingPdfData.name) : 'Importar PDF'}</span>
+                  <span class="text-xs px-2.5 py-1 rounded bg-yellow-500/15 text-yellow-400 uppercase">Escolher .PDF</span>
+                  <input id="mod-pdf-input" type="file" accept="application/pdf,.pdf" onchange="handlePdfSelect(event)" class="hidden">
+                </label>
+              </div>
+
+              <div class="flex items-end">
+                <button type="submit" class="w-full gold-btn py-2.5 px-5 rounded-xl font-military text-lg uppercase tracking-wider font-bold">
+                  + Adicionar Conteúdo
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- DESBLOQUEADOS E BLOQUEADOS -->
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="glass-card rounded-2xl p-6">
+              <h3 class="font-military text-2xl text-emerald-400 uppercase mb-4">Conteúdos Desbloqueados (${unlocked.length})</h3>
+              <div class="space-y-3">
+                ${unlocked.length === 0 ? `<p class="text-sm text-stone-400">Nenhum conteúdo desbloqueado.</p>` : unlocked.map(m => `
+                  <div class="p-4 rounded-xl bg-black/35 border border-emerald-500/30">
+                    <p class="font-bold text-stone-100">${escapeHtml(m.titulo)}</p>
+                    <p class="text-xs text-stone-400 mt-1 mb-3">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">Ver PDF</button>
+                      <button type="button" onclick="toggleModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-red-900/80 hover:bg-red-700 text-red-100 text-xs font-bold uppercase">Bloquear</button>
+                      <button type="button" onclick="deleteModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-stone-800 hover:bg-red-800 text-stone-300 text-xs font-bold uppercase">Excluir</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="glass-card rounded-2xl p-6">
+              <h3 class="font-military text-2xl text-yellow-400 uppercase mb-4">Conteúdos Bloqueados (${locked.length})</h3>
+              <div class="space-y-3">
+                ${locked.length === 0 ? `<p class="text-sm text-stone-400">Nenhum conteúdo bloqueado.</p>` : locked.map(m => `
+                  <div class="p-4 rounded-xl bg-black/35 border border-stone-800">
+                    <p class="font-bold text-stone-100">${escapeHtml(m.titulo)}</p>
+                    <p class="text-xs text-stone-400 mt-1 mb-3">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">Ver PDF</button>
+                      <button type="button" onclick="toggleModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold uppercase">Desbloquear</button>
+                      <button type="button" onclick="deleteModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-stone-800 hover:bg-red-800 text-stone-300 text-xs font-bold uppercase">Excluir</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTabProva() {
+      const warriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
+      const tookExam = warriors.filter(u => !!u.examResult);
+      const notTook = warriors.filter(u => !u.examResult);
+      const passed = tookExam.filter(u => u.examResult.nota >= state.passingGrade);
+      const failed = tookExam.filter(u => u.examResult.nota < state.passingGrade);
+
+      return `
+        <div class="space-y-6">
+          <div class="glass-card rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 class="font-military text-2xl text-yellow-400 uppercase">Status da Prova</h3>
+              <p class="text-sm mt-1 ${state.examUnlocked ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}">
+                ${state.examUnlocked ? '● PROVA DESBLOQUEADA PARA OS GUERREIROS' : '● PROVA BLOQUEADA'}
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <div class="flex items-center gap-2 bg-black/40 border border-stone-700 rounded-xl px-3 py-2 text-xs">
+                <span class="text-stone-400">Sortear:</span>
+                <input type="number" min="1" max="${Math.max(1, state.questions.length)}" value="${state.examQuestionCount}" onchange="updateExamCount(this.value)" class="w-12 bg-transparent text-yellow-400 font-bold focus:outline-none text-center">
+                <span class="text-stone-400">de ${state.questions.length}</span>
+              </div>
+              <div class="flex items-center gap-2 bg-black/40 border border-stone-700 rounded-xl px-3 py-2 text-xs">
+                <span class="text-stone-400">Média:</span>
+                <input type="number" step="0.5" min="0" max="10" value="${state.passingGrade}" onchange="updatePassingGrade(this.value)" class="w-12 bg-transparent text-yellow-400 font-bold focus:outline-none text-center">
+              </div>
+              <button type="button" onclick="toggleExamGlobal()" class="px-5 py-2.5 rounded-xl text-sm font-bold uppercase ${state.examUnlocked ? 'bg-red-700 hover:bg-red-600 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'}">
+                ${state.examUnlocked ? 'Bloquear Prova' : 'Desbloquear Prova'}
+              </button>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-2xl p-6 space-y-6">
+            <h3 class="font-military text-2xl text-yellow-400 uppercase">Resultado desta Edição da Prova</h3>
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div class="p-3 rounded-xl bg-black/35 border border-stone-800 text-center">
+                <p class="text-2xl font-military text-stone-100">${warriors.length}</p>
+                <p class="text-[11px] text-stone-400 uppercase">Total</p>
+              </div>
+              <div class="p-3 rounded-xl bg-black/35 border border-stone-800 text-center">
+                <p class="text-2xl font-military text-yellow-400">${tookExam.length}</p>
+                <p class="text-[11px] text-stone-400 uppercase">Fizeram</p>
+              </div>
+              <div class="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/30 text-center">
+                <p class="text-2xl font-military text-emerald-400">${passed.length}</p>
+                <p class="text-[11px] text-emerald-300 uppercase">Aprovados</p>
+              </div>
+              <div class="p-3 rounded-xl bg-red-950/50 border border-red-500/30 text-center">
+                <p class="text-2xl font-military text-red-400">${failed.length}</p>
+                <p class="text-[11px] text-red-300 uppercase">Reprovados</p>
+              </div>
+              <div class="p-3 rounded-xl bg-stone-900 border border-stone-700 text-center col-span-2 sm:col-span-1">
+                <p class="text-2xl font-military text-stone-300">${notTook.length}</p>
+                <p class="text-[11px] text-stone-400 uppercase">Não Fizeram</p>
+              </div>
+            </div>
+
+            <div class="grid md:grid-cols-2 gap-6">
+              <div>
+                <h4 class="font-military text-lg text-emerald-400 uppercase mb-3">Já Fizeram a Prova (${tookExam.length})</h4>
+                ${tookExam.length === 0 ? `<p class="text-sm text-stone-400">Ninguém realizou a prova ainda.</p>` : `
+                  <div class="space-y-3">
+                    ${tookExam.map(u => {
+                      const ok = u.examResult.nota >= state.passingGrade;
+                      return `
+                        <div class="p-4 rounded-xl bg-black/35 border ${ok ? 'border-emerald-500/30' : 'border-red-500/30'}">
+                          <div class="flex items-start justify-between gap-2">
+                            <div>
+                              <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
+                              <p class="text-xs text-stone-400">${escapeHtml(u.patente)} • Acertos: ${u.examResult.acertos}/${u.examResult.total}</p>
+                              <p class="text-[11px] mt-1 ${u.examResult.violacao ? 'text-red-400' : 'text-stone-400'}">
+                                ${u.examResult.violacao ? `⚠ Encerrada por saída da tela` : 'Finalizada normalmente'}
+                              </p>
+                            </div>
+                            <div class="text-right">
+                              <p class="font-military text-xl ${ok ? 'text-emerald-400' : 'text-red-400'}">${u.examResult.nota.toFixed(1)}</p>
+                              <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${ok ? 'bg-emerald-600 text-white' : 'bg-red-700 text-white'}">${ok ? 'Aprovado' : 'Reprovado'}</span>
+                            </div>
+                          </div>
+                          <button type="button" onclick="resetUserExam('${u.id}')" class="mt-3 px-3 py-1 rounded bg-yellow-600/80 hover:bg-yellow-500 text-black text-[11px] font-bold uppercase">
+                            Excluir Prova / Liberar de Novo
+                          </button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                `}
+              </div>
+
+              <div>
+                <h4 class="font-military text-lg text-stone-300 uppercase mb-3">Ainda Não Fizeram (${notTook.length})</h4>
+                ${notTook.length === 0 ? `<p class="text-sm text-emerald-400">Todos os guerreiros já realizaram a prova!</p>` : `
+                  <div class="space-y-3">
+                    ${notTook.map(u => `
+                      <div class="p-4 rounded-xl bg-black/35 border border-stone-800">
+                        <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
+                        <p class="text-xs text-stone-400">${escapeHtml(u.patente)}</p>
+                        <p class="text-xs text-red-400 font-semibold mt-1.5">Até o momento reprovado por não fazer a prova</p>
+                      </div>
+                    `).join('')}
+                  </div>
+                `}
+              </div>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-2xl p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h3 class="font-military text-xl text-yellow-400 uppercase">Banco de Perguntas (${state.questions.length}) & Backup</h3>
+              <div class="flex gap-2">
+                <button type="button" onclick="exportData()" class="px-3.5 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-bold uppercase">Exportar .JSON</button>
+                <label class="px-3.5 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-bold uppercase cursor-pointer">
+                  Importar .JSON
+                  <input type="file" accept=".json" onchange="importData(event)" class="hidden">
+                </label>
+              </div>
+            </div>
+            <p class="text-xs text-stone-400">Adicione as perguntas da prova do seu RP abaixo.</p>
+            <form id="add-q-form" class="grid sm:grid-cols-2 gap-3 bg-black/30 p-4 rounded-xl border border-stone-800">
+              <input id="q-enunciado" required placeholder="Enunciado da pergunta" class="sm:col-span-2 px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
+              <input id="q-opt0" required placeholder="Alternativa A" class="px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
+              <input id="q-opt1" required placeholder="Alternativa B" class="px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
+              <input id="q-opt2" required placeholder="Alternativa C" class="px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
+              <input id="q-opt3" required placeholder="Alternativa D" class="px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
+              <select id="q-correta" class="px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
+                <option value="0">Correta: A</option>
+                <option value="1">Correta: B</option>
+                <option value="2">Correta: C</option>
+                <option value="3">Correta: D</option>
+              </select>
+              <button type="submit" class="gold-btn py-2 rounded-lg text-sm font-bold uppercase">Adicionar Pergunta</button>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function handlePdfSelect(e) {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+        return showToast('Selecione um arquivo PDF válido.', 'error');
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingPdfData = { name: file.name, dataUrl: reader.result };
+        const lbl = document.getElementById('pdf-selected-label');
+        if (lbl) lbl.textContent = file.name;
+        showToast(`PDF "${file.name}" carregado!`, 'success');
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function bindEvents() {
+      const modForm = document.getElementById('add-module-form');
+      if (modForm) {
+        modForm.onsubmit = (e) => {
+          e.preventDefault();
+          const titulo = document.getElementById('mod-titulo').value.trim();
+          if (!titulo) return showToast('Digite o título do conteúdo.', 'error');
+          if (!pendingPdfData || !pendingPdfData.dataUrl) {
+            return showToast('Importe o arquivo PDF da aula antes de adicionar.', 'warning');
+          }
+          state.modules.push({
+            id: 'm_' + Date.now(),
+            titulo,
+            pdfName: pendingPdfData.name,
+            pdfDataUrl: pendingPdfData.dataUrl,
+            desbloqueado: false
+          });
+          pendingPdfData = null;
+          saveState();
+          showToast('Conteúdo em PDF adicionado!', 'success');
+          render();
+        };
+      }
+
+      const loginForm = document.getElementById('login-form');
+      if (loginForm) {
+        loginForm.onsubmit = (e) => {
+          e.preventDefault();
+          const u = document.getElementById('login-user').value.trim();
+          const p = document.getElementById('login-pass').value;
+          const user = state.users.find(x => x.login.toLowerCase() === u.toLowerCase() && x.senha === p);
+          if (!user) return showToast('Login ou senha incorretos.', 'error');
+          if (user.status !== 'aprovado') return showToast('Seu cadastro ainda aguarda aprovação de um líder.', 'warning');
+          session = user;
+          currentView = (user.role === 'master' || user.role === 'leader') ? 'leader' : 'student';
+          render();
+        };
+      }
+
+      const regForm = document.getElementById('register-form');
+      if (regForm) {
+        regForm.onsubmit = (e) => {
+          e.preventDefault();
+          const nome = document.getElementById('reg-nome').value.trim();
+          const login = document.getElementById('reg-login').value.trim();
+          const senha = document.getElementById('reg-pass').value;
+          const sel = document.getElementById('reg-role').value;
+          if (state.users.some(x => x.login.toLowerCase() === login.toLowerCase())) {
+            return showToast('Esse login já está cadastrado.', 'error');
+          }
+          const isLeader = sel === 'leader';
+          state.users.push({
+            id: 'u_' + Date.now(),
+            nome,
+            login,
+            senha,
+            role: isLeader ? 'leader' : 'student',
+            patente: sel === 'student_sargento' ? 'Sargento' : (isLeader ? 'Líder do Curso' : 'Soldado / Privado'),
+            status: 'pendente',
+            presencas: {},
+            examResult: null,
+            createdAt: new Date().toISOString()
+          });
+          saveState();
+          showToast('Inscrição enviada! Aguarde a aprovação de um líder.', 'success');
+          authTab = 'login';
+          render();
+        };
+      }
+
+      const addQForm = document.getElementById('add-q-form');
+      if (addQForm) {
+        addQForm.onsubmit = (e) => {
+          e.preventDefault();
+          state.questions.push({
+            id: 'q_' + Date.now(),
+            enunciado: document.getElementById('q-enunciado').value.trim(),
+            opcoes: [
+              document.getElementById('q-opt0').value.trim(),
+              document.getElementById('q-opt1').value.trim(),
+              document.getElementById('q-opt2').value.trim(),
+              document.getElementById('q-opt3').value.trim()
+            ],
+            correta: Number(document.getElementById('q-correta').value)
+          });
+          saveState();
+          showToast('Pergunta adicionada ao banco!', 'success');
+          render();
+        };
+      }
+    }
+
+    function switchAuthTab(tab) { authTab = tab; render(); }
+    function logout() { session = null; activeExam = null; currentView = 'auth'; render(); }
+    function setLeaderTab(tab) { leaderTab = tab; render(); }
+    function openStudentContent() { currentView = 'student_content'; render(); }
+    function goBackStudent() { currentView = 'student'; render(); }
+
+    function tryStartExam() {
+      const user = state.users.find(u => u.id === session.id);
+      if (!user) return;
+      if (user.examResult) return showToast('Sua prova já foi finalizada. Aguarde o comando.', 'info');
+      if (!state.examUnlocked) return showToast('A prova está bloqueada pelo comando no momento.', 'warning');
+      if (state.questions.length === 0) return showToast('Não há perguntas cadastradas na prova.', 'error');
+
+      const pool = [...state.questions].sort(() => Math.random() - 0.5);
+      const count = Math.min(state.examQuestionCount, pool.length);
+      activeExam = {
+        questions: pool.slice(0, count),
+        answers: {},
+        startedAt: Date.now()
+      };
+      antiCheatTriggered = false;
+      currentView = 'student_exam';
+      render();
+    }
+
+    function selectAnswer(qId, optIdx) {
+      if (!activeExam) return;
+      activeExam.answers[qId] = optIdx;
+      render();
+    }
+
+    function finishExam(violacao = false, motivo = '') {
+      if (!activeExam) return;
+      let acertos = 0;
+      activeExam.questions.forEach(q => {
+        if (activeExam.answers[q.id] === q.correta) acertos++;
+      });
+      const total = activeExam.questions.length;
+      const nota = total > 0 ? (acertos / total) * 10 : 0;
+
+      const user = state.users.find(u => u.id === session.id);
+      if (user) {
+        user.examResult = { acertos, total, nota, violacao, motivo, finishedAt: new Date().toISOString() };
+        session = user;
+        saveState();
+      }
+      activeExam = null;
+      currentView = 'student';
+      showToast(violacao ? 'PROVA FINALIZADA: saída da tela detectada!' : 'Prova finalizada! Aguarde o resultado do comando.', violacao ? 'warning' : 'success');
+      render();
+    }
+
+    function approveUser(id) {
+      const u = state.users.find(x => x.id === id);
+      if (u) { u.status = 'aprovado'; saveState(); showToast(`${u.nome} aprovado!`, 'success'); render(); }
+    }
+    function deleteUser(id) {
+      const u = state.users.find(x => x.id === id);
+      if (!u) return;
+      askConfirm('Excluir Cadastro', `Tem certeza que deseja excluir ${u.nome}?`, () => {
+        state.users = state.users.filter(x => x.id !== id);
+        saveState();
+        showToast('Cadastro excluído.', 'info');
+        render();
+      });
+    }
+    function resetUserExam(id) {
+      const u = state.users.find(x => x.id === id);
+      if (!u) return;
+      askConfirm('Liberar Nova Prova', `Excluir a prova antiga de ${u.nome} e permitir que refaça?`, () => {
+        u.examResult = null;
+        saveState();
+        showToast('Prova excluída! Guerreiro liberado para fazer novamente.', 'success');
+        render();
+      });
+    }
+    function togglePresence(id, day) {
+      const u = state.users.find(x => x.id === id);
+      if (!u) return;
+      if (!u.presencas) u.presencas = {};
+      u.presencas[day] = !u.presencas[day];
+      saveState();
+      render();
+    }
+    function markAllPresent(day) {
+      state.users.filter(u => u.status === 'aprovado' && u.role === 'student').forEach(u => {
+        if (!u.presencas) u.presencas = {};
+        u.presencas[day] = true;
+      });
+      saveState();
+      showToast(`Todos marcados presentes no Dia ${day}!`, 'success');
+      render();
+    }
+    function toggleModule(id) {
+      const m = state.modules.find(x => x.id === id);
+      if (m) { m.desbloqueado = !m.desbloqueado; saveState(); render(); }
+    }
+    function deleteModule(id) {
+      const m = state.modules.find(x => x.id === id);
+      if (!m) return;
+      askConfirm('Excluir Conteúdo', `Deseja remover "${m.titulo}"?`, () => {
+        state.modules = state.modules.filter(x => x.id !== id);
+        saveState();
+        showToast('Conteúdo removido.', 'info');
+        render();
+      });
+    }
+    function toggleExamGlobal() {
+      state.examUnlocked = !state.examUnlocked;
+      saveState();
+      showToast(state.examUnlocked ? 'Prova desbloqueada!' : 'Prova bloqueada!', 'info');
+      render();
+    }
+    function updateExamCount(val) {
+      const n = Math.max(1, Math.min(Math.max(1, state.questions.length), Number(val) || 1));
+      state.examQuestionCount = n;
+      saveState();
+    }
+    function updatePassingGrade(val) {
+      const n = Math.max(0, Math.min(10, Number(val) || 0));
+      state.passingGrade = n;
+      saveState();
+      render();
+    }
+    function exportData() {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'cfo-backup.json';
+      a.click();
+    }
+    function importData(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+          state = loadState();
+          showToast('Backup importado com sucesso!', 'success');
+          render();
+        } catch {
+          showToast('Arquivo JSON inválido.', 'error');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '').replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    render();
+  </script>
+</body>
+</html>
