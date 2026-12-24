@@ -122,6 +122,9 @@
     let leaderTab = 'inscritos';
     let inscritosSubTab = 'solicitacoes';
     let selectedDay = 1;
+    let contentDayFilter = 0; // 0 = todos os dias, 1..7 = dia específico
+    let studentContentDayFilter = 0;
+    let searchQuery = '';
     let activeExam = null;
     let antiCheatTriggered = false;
     let pendingPdfFile = null;
@@ -187,6 +190,55 @@
       return text ? JSON.parse(text) : null;
     }
 
+    function parseExtraMeta(presencasObj) {
+      const raw = (presencasObj && typeof presencasObj === 'object') ? presencasObj : {};
+      const meta = (raw._meta && typeof raw._meta === 'object') ? raw._meta : {};
+      return {
+        kra: meta.kra || '',
+        readModules: Array.isArray(meta.readModules) ? meta.readModules : [],
+        examHistory: Array.isArray(meta.examHistory) ? meta.examHistory : []
+      };
+    }
+
+    function buildPresencasPayload(userObj, extraOverrides = {}) {
+      const base = { ...(userObj.presencas || {}) };
+      const currentMeta = parseExtraMeta(base);
+      base._meta = {
+        kra: extraOverrides.kra !== undefined ? extraOverrides.kra : currentMeta.kra,
+        readModules: extraOverrides.readModules !== undefined ? extraOverrides.readModules : currentMeta.readModules,
+        examHistory: extraOverrides.examHistory !== undefined ? extraOverrides.examHistory : currentMeta.examHistory
+      };
+      return base;
+    }
+
+    function parseModuleDayAndTitle(rawTitulo) {
+      const str = String(rawTitulo || '');
+      const match = str.match(/^\[DIA\s*([1-7])\]\s*(.*)$/i);
+      if (match) {
+        return { day: Number(match[1]), cleanTitle: match[2].trim() || str };
+      }
+      return { day: 1, cleanTitle: str };
+    }
+
+    function formatModuleTitle(day, cleanTitle) {
+      const d = Math.max(1, Math.min(7, Number(day) || 1));
+      return `[DIA ${d}] ${String(cleanTitle || '').trim()}`;
+    }
+
+    function parseQuestionCategory(rawEnunciado) {
+      const str = String(rawEnunciado || '');
+      const match = str.match(/^\[CAT:\s*([^\]]+)\]\s*(.*)$/i);
+      if (match) {
+        return { category: match[1].trim() || 'Geral', cleanText: match[2].trim() || str };
+      }
+      return { category: 'Geral', cleanText: str };
+    }
+
+    function formatQuestionEnunciado(category, cleanText) {
+      const cat = String(category || 'Geral').trim().replace(/[\[\]]/g, '') || 'Geral';
+      return `[CAT: ${cat}] ${String(cleanText || '').trim()}`;
+    }
+
     async function ensureMasterUserInSupabase() {
       const masterPayload = {
         id: 'master_sagatinho',
@@ -219,35 +271,52 @@
           sbFetch('cfo_settings?select=*&id=eq.main')
         ]);
 
-        state.users = (usersRows || []).map(u => ({
-          id: u.id,
-          nome: u.nome,
-          login: u.login,
-          senha: u.senha,
-          role: u.role || 'student',
-          patente: u.patente || 'Soldado / Privado',
-          status: u.status || 'pendente',
-          presencas: (u.presencas && typeof u.presencas === 'object') ? u.presencas : {},
-          examResult: u.exam_result || null,
-          createdAt: u.created_at
-        }));
+        state.users = (usersRows || []).map(u => {
+          const pMap = (u.presencas && typeof u.presencas === 'object') ? u.presencas : {};
+          const meta = parseExtraMeta(pMap);
+          return {
+            id: u.id,
+            nome: u.nome,
+            login: u.login,
+            senha: u.senha,
+            role: u.role || 'student',
+            patente: u.patente || 'Soldado / Privado',
+            kra: meta.kra,
+            readModules: meta.readModules,
+            examHistory: meta.examHistory,
+            status: u.status || 'pendente',
+            presencas: pMap,
+            examResult: u.exam_result || null,
+            createdAt: u.created_at
+          };
+        });
 
-        state.modules = (modulesRows || []).map(m => ({
-          id: m.id,
-          titulo: m.titulo,
-          desbloqueado: Boolean(m.desbloqueado),
-          pdfName: m.pdf_name || 'material.pdf',
-          pdfUrl: m.pdf_url || '',
-          createdAt: m.created_at
-        }));
+        state.modules = (modulesRows || []).map(m => {
+          const parsed = parseModuleDayAndTitle(m.titulo);
+          return {
+            id: m.id,
+            titulo: parsed.cleanTitle,
+            rawTitulo: m.titulo,
+            dia: parsed.day,
+            desbloqueado: Boolean(m.desbloqueado),
+            pdfName: m.pdf_name || 'material.pdf',
+            pdfUrl: m.pdf_url || '',
+            createdAt: m.created_at
+          };
+        });
 
-        state.questions = (questionsRows || []).map(q => ({
-          id: q.id,
-          enunciado: q.enunciado,
-          opcoes: Array.isArray(q.opcoes) ? q.opcoes : [],
-          correta: Number(q.correta ?? 0),
-          createdAt: q.created_at
-        }));
+        state.questions = (questionsRows || []).map(q => {
+          const parsed = parseQuestionCategory(q.enunciado);
+          return {
+            id: q.id,
+            enunciado: parsed.cleanText,
+            rawEnunciado: q.enunciado,
+            categoria: parsed.category,
+            opcoes: Array.isArray(q.opcoes) ? q.opcoes : [],
+            correta: Number(q.correta ?? 0),
+            createdAt: q.created_at
+          };
+        });
 
         const mainCfg = Array.isArray(settingsRows) && settingsRows[0] ? settingsRows[0] : null;
         if (mainCfg) {
@@ -312,7 +381,7 @@
 
     function openPdfModal(mod) {
       if (!mod || !mod.pdfUrl) return;
-      document.getElementById('pdf-modal-title').textContent = mod.titulo;
+      document.getElementById('pdf-modal-title').textContent = `${mod.titulo} • Dia ${mod.dia || 1}`;
       document.getElementById('pdf-modal-sub').textContent = `Arquivo: ${mod.pdfName || 'material.pdf'}`;
       document.getElementById('pdf-external-link').href = mod.pdfUrl;
       document.getElementById('pdf-viewer-frame').src = mod.pdfUrl;
@@ -461,7 +530,7 @@
               </button>
               <div class="text-right hidden sm:block">
                 <p class="text-sm font-bold text-stone-100 leading-tight">${escapeHtml(session.nome)}</p>
-                <p class="text-xs text-yellow-400/90">${escapeHtml(session.patente)}</p>
+                <p class="text-xs text-yellow-400/90">${escapeHtml(session.patente)}${session.kra ? ` • ${escapeHtml(session.kra)}` : ''}</p>
               </div>
               <button type="button" onclick="logout()" class="px-3.5 py-2 rounded-lg bg-stone-800 hover:bg-red-900/70 border border-stone-700 hover:border-red-500/50 text-xs font-bold uppercase tracking-wider text-stone-200 transition">
                 Sair
@@ -513,7 +582,12 @@
                   <form id="register-form" class="space-y-3.5">
                     <div>
                       <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1">Nome de Guerra / Completo</label>
-                      <input id="reg-nome" type="text" required placeholder="Ex: Soldado RP"
+                      <input id="reg-nome" type="text" required placeholder="Ex: Sd. Silva"
+                        class="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-stone-700 focus:border-yellow-400 focus:outline-none text-stone-100">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1">KRA / Identificação</label>
+                      <input id="reg-kra" type="text" placeholder="Ex: KRA-104"
                         class="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-stone-700 focus:border-yellow-400 focus:outline-none text-stone-100">
                     </div>
                     <div>
@@ -559,12 +633,16 @@
       const user = state.users.find(u => u.id === session.id) || session;
       const done = !!user.examResult;
       const canTakeExam = state.examUnlocked && !done && state.questions.length > 0;
+      const unlockedCount = state.modules.filter(m => m.desbloqueado).length;
+      const readCount = (user.readModules || []).filter(id => state.modules.some(m => m.id === id && m.desbloqueado)).length;
 
       return `
         <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-12 flex flex-col justify-center">
           <div class="text-center mb-10">
             <h2 class="font-military text-3xl text-yellow-400 uppercase">Bem-vindo, ${escapeHtml(user.nome)}</h2>
-            <p class="text-stone-400 text-sm mt-1">Selecione uma das opções abaixo para prosseguir no curso.</p>
+            <p class="text-stone-400 text-sm mt-1">
+              ${escapeHtml(user.patente)}${user.kra ? ` • <span class="text-yellow-300 font-semibold">${escapeHtml(user.kra)}</span>` : ''} • Leitura: <span class="text-emerald-400 font-semibold">${readCount}/${unlockedCount}</span> materiais
+            </p>
           </div>
 
           <div class="grid sm:grid-cols-2 gap-6">
@@ -575,7 +653,7 @@
                 </svg>
               </div>
               <h3 class="font-military text-2xl text-stone-100 uppercase group-hover:text-yellow-400 transition">Conteúdo do Curso</h3>
-              <p class="text-sm text-stone-400 mt-2">Acesse os PDFs das aulas liberados pelo comando.</p>
+              <p class="text-sm text-stone-400 mt-2">Acesse os PDFs por dia e confirme a leitura de cada aula.</p>
             </button>
 
             <button type="button" onclick="tryStartExam()" class="glass-card rounded-2xl p-8 text-left border ${done ? 'border-emerald-500/35' : canTakeExam ? 'border-yellow-400/50 hover:border-yellow-300' : 'border-stone-700/70 opacity-80'} transition group">
@@ -595,30 +673,64 @@
     }
 
     function renderStudentContent() {
-      const unlocked = state.modules.filter(m => m.desbloqueado);
+      const user = state.users.find(u => u.id === session.id) || session;
+      const readSet = new Set(user.readModules || []);
+      const allUnlocked = state.modules.filter(m => m.desbloqueado);
+      const filtered = studentContentDayFilter === 0
+        ? allUnlocked
+        : allUnlocked.filter(m => Number(m.dia || 1) === studentContentDayFilter);
+
       return `
         <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-8">
           <button type="button" onclick="goBackStudent()" class="mb-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-sm font-semibold text-stone-200">
             ← Voltar ao Painel
           </button>
-          <h2 class="font-military text-3xl text-yellow-400 uppercase mb-6">Conteúdo do Curso</h2>
-          ${unlocked.length === 0 ? `
+          <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+            <h2 class="font-military text-3xl text-yellow-400 uppercase">Conteúdo do Curso</h2>
+            <span class="text-xs font-bold px-3 py-1.5 rounded-lg bg-emerald-950/70 border border-emerald-500/30 text-emerald-300">
+              Lidos: ${readSet.size}/${allUnlocked.length}
+            </span>
+          </div>
+
+          <div class="flex flex-wrap gap-2 mb-6">
+            <button type="button" onclick="studentContentDayFilter=0; render();" class="px-3.5 py-1.5 rounded-xl text-xs font-bold uppercase ${studentContentDayFilter === 0 ? 'gold-btn' : 'bg-stone-900 border border-stone-700 text-stone-300'}">
+              Todos (${allUnlocked.length})
+            </button>
+            ${[1,2,3,4,5,6,7].map(d => `
+              <button type="button" onclick="studentContentDayFilter=${d}; render();" class="px-3.5 py-1.5 rounded-xl text-xs font-bold uppercase ${studentContentDayFilter === d ? 'gold-btn' : 'bg-stone-900 border border-stone-700 text-stone-300'}">
+                Dia ${d}
+              </button>
+            `).join('')}
+          </div>
+
+          ${filtered.length === 0 ? `
             <div class="glass-card rounded-2xl p-8 text-center text-stone-400">
-              Nenhum conteúdo em PDF foi liberado pelo comando ainda.
+              Nenhum conteúdo em PDF liberado para este filtro no momento.
             </div>
           ` : `
             <div class="space-y-4">
-              ${unlocked.map(m => `
-                <article class="glass-card rounded-2xl p-6 border border-yellow-500/20 flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <h3 class="font-military text-xl text-yellow-400 uppercase">${escapeHtml(m.titulo)}</h3>
-                    <p class="text-xs text-stone-400 mt-1">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
-                  </div>
-                  <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="gold-btn px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider">
-                    Abrir PDF da Aula
-                  </button>
-                </article>
-              `).join('')}
+              ${filtered.map(m => {
+                const isRead = readSet.has(m.id);
+                return `
+                  <article class="glass-card rounded-2xl p-6 border ${isRead ? 'border-emerald-500/30' : 'border-yellow-500/20'} flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <span class="inline-block text-[11px] font-bold uppercase px-2.5 py-0.5 rounded bg-yellow-500/15 text-yellow-300 border border-yellow-500/30 mb-1.5">
+                        Dia ${m.dia || 1}
+                      </span>
+                      <h3 class="font-military text-xl text-yellow-400 uppercase">${escapeHtml(m.titulo)}</h3>
+                      <p class="text-xs text-stone-400 mt-1">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <button type="button" onclick="toggleReadModule('${m.id}')" class="px-4 py-2.5 rounded-xl text-xs font-bold uppercase border transition ${isRead ? 'bg-emerald-600 border-emerald-400 text-white' : 'bg-stone-800 border-stone-700 text-stone-200 hover:border-emerald-400'}">
+                        ${isRead ? '✓ Lido' : 'Marcar como Lido'}
+                      </button>
+                      <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="gold-btn px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider">
+                        Abrir PDF da Aula
+                      </button>
+                    </div>
+                  </article>
+                `;
+              }).join('')}
             </div>
           `}
         </main>
@@ -640,6 +752,11 @@
           <div class="space-y-5">
             ${activeExam.questions.map((q, idx) => `
               <div class="glass-card rounded-2xl p-6 border border-yellow-500/20">
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <span class="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded bg-yellow-500/15 text-yellow-300 border border-yellow-500/30">
+                    Assunto: ${escapeHtml(q.categoria || 'Geral')}
+                  </span>
+                </div>
                 <p class="font-bold text-stone-100 mb-4"><span class="text-yellow-400 font-military text-lg mr-2">${idx + 1}.</span>${escapeHtml(q.enunciado)}</p>
                 <div class="space-y-2.5">
                   ${q.opcoes.map((opt, oIdx) => {
@@ -665,6 +782,45 @@
       `;
     }
 
+    function renderLeaderTopIndicators() {
+      const pendingCount = state.users.filter(u => u.status === 'pendente').length;
+      const approvedWarriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
+      const tookExamCount = approvedWarriors.filter(u => !!u.examResult).length;
+      const unlockedModulesCount = state.modules.filter(m => m.desbloqueado).length;
+
+      return `
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+          <div class="glass-card rounded-xl p-4 border border-yellow-500/25">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-stone-400">Solicitações Pendentes</p>
+            <p class="font-military text-2xl text-yellow-400 mt-1">${pendingCount}</p>
+          </div>
+          <div class="glass-card rounded-xl p-4 border border-emerald-500/25">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-stone-400">Guerreiros Aprovados</p>
+            <p class="font-military text-2xl text-emerald-400 mt-1">${approvedWarriors.length}</p>
+          </div>
+          <div class="glass-card rounded-xl p-4 border border-yellow-500/25">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-stone-400">PDFs Liberados</p>
+            <p class="font-military text-2xl text-stone-100 mt-1">${unlockedModulesCount}/${state.modules.length}</p>
+          </div>
+          <div class="glass-card rounded-xl p-4 border border-yellow-500/25">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-stone-400">Provas Concluídas</p>
+            <p class="font-military text-2xl text-yellow-300 mt-1">${tookExamCount}/${approvedWarriors.length}</p>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderQuickSearchBar(placeholderText) {
+      return `
+        <div class="glass-card rounded-xl p-3.5 border border-yellow-500/20 mb-5 flex items-center gap-3">
+          <span class="text-xs font-bold uppercase text-yellow-400 shrink-0">Busca Rápida:</span>
+          <input id="quick-search-input" type="text" value="${escapeHtml(searchQuery)}" oninput="updateSearchQuery(this.value)" placeholder="${escapeHtml(placeholderText)}"
+            class="w-full px-3.5 py-2 rounded-lg bg-black/45 border border-stone-700 focus:border-yellow-400 focus:outline-none text-sm text-stone-100 placeholder-stone-500">
+          ${searchQuery ? `<button type="button" onclick="updateSearchQuery('')" class="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-bold uppercase text-stone-300 shrink-0">Limpar</button>` : ''}
+        </div>
+      `;
+    }
+
     function renderLeaderPanel() {
       const tabs = [
         { id: 'inscritos', label: 'Lista de Inscritos' },
@@ -674,6 +830,8 @@
       ];
       return `
         <main class="flex-1 max-w-6xl w-full mx-auto px-4 py-6">
+          ${renderLeaderTopIndicators()}
+
           <div class="flex flex-wrap gap-2 mb-6 border-b border-yellow-500/20 pb-3">
             ${tabs.map(t => `
               <button type="button" onclick="setLeaderTab('${t.id}')" class="px-5 py-2.5 rounded-xl font-military text-base uppercase tracking-wider transition ${leaderTab === t.id ? 'gold-btn font-bold' : 'bg-stone-900/90 text-stone-300 border border-stone-800 hover:border-yellow-500/40'}">
@@ -690,12 +848,25 @@
       `;
     }
 
+    function matchesSearch(user) {
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        String(user.nome || '').toLowerCase().includes(q) ||
+        String(user.login || '').toLowerCase().includes(q) ||
+        String(user.patente || '').toLowerCase().includes(q) ||
+        String(user.kra || '').toLowerCase().includes(q)
+      );
+    }
+
     function renderTabInscritos() {
-      const pending = state.users.filter(u => u.status === 'pendente');
-      const approved = state.users.filter(u => u.status === 'aprovado' && u.role !== 'master');
+      const pending = state.users.filter(u => u.status === 'pendente' && matchesSearch(u));
+      const approved = state.users.filter(u => u.status === 'aprovado' && u.role !== 'master' && matchesSearch(u));
 
       return `
         <div class="space-y-6">
+          ${renderQuickSearchBar('Filtrar por nome de guerra, KRA, login ou patente...')}
+
           <div class="flex flex-wrap gap-2">
             <button type="button" onclick="inscritosSubTab='solicitacoes'; render();" class="px-4 py-2 rounded-lg text-sm font-bold ${inscritosSubTab === 'solicitacoes' ? 'bg-yellow-500/20 text-yellow-400 border border-yellow-400/50' : 'bg-stone-900 text-stone-400 border border-stone-800'}">
               Solicitações de Inscrição (${pending.length})
@@ -708,7 +879,7 @@
           ${inscritosSubTab === 'solicitacoes' ? `
             <div class="glass-card rounded-2xl p-6">
               <h3 class="font-military text-2xl text-yellow-400 uppercase mb-4">Solicitações Pendentes</h3>
-              ${pending.length === 0 ? `<p class="text-sm text-stone-400">Nenhuma solicitação aguardando aprovação.</p>` : `
+              ${pending.length === 0 ? `<p class="text-sm text-stone-400">Nenhuma solicitação encontrada.</p>` : `
                 <div class="space-y-3">
                   ${pending.map(u => {
                     const needsMaster = u.role === 'leader' && session.role !== 'master';
@@ -716,7 +887,7 @@
                       <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
                         <div>
                           <p class="font-bold text-stone-100">${escapeHtml(u.nome)} <span class="text-xs text-stone-400">(@${escapeHtml(u.login)})</span></p>
-                          <p class="text-xs text-yellow-400">${escapeHtml(u.patente)} ${u.role === 'leader' ? '• Requer autorização do Organizador Líder' : ''}</p>
+                          <p class="text-xs text-yellow-400">${escapeHtml(u.patente)}${u.kra ? ` • KRA: ${escapeHtml(u.kra)}` : ''} ${u.role === 'leader' ? '• Requer autorização do Organizador Líder' : ''}</p>
                         </div>
                         <div class="flex gap-2">
                           ${needsMaster ? `<span class="text-xs text-stone-400 italic">Apenas Sr_Sagatinho autoriza líderes</span>` : `
@@ -733,28 +904,35 @@
           ` : `
             <div class="glass-card rounded-2xl p-6">
               <h3 class="font-military text-2xl text-yellow-400 uppercase mb-4">Inscrições Aprovadas</h3>
-              ${approved.length === 0 ? `<p class="text-sm text-stone-400">Nenhum inscrito aprovado ainda.</p>` : `
+              ${approved.length === 0 ? `<p class="text-sm text-stone-400">Nenhum inscrito aprovado encontrado.</p>` : `
                 <div class="space-y-3">
-                  ${approved.map(u => `
-                    <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
-                      <div>
-                        <p class="font-bold text-stone-100">${escapeHtml(u.nome)} <span class="text-xs text-stone-400">(@${escapeHtml(u.login)})</span></p>
-                        <p class="text-xs text-yellow-400">${escapeHtml(u.patente)} ${u.examResult ? `• Prova: ${Number(u.examResult.nota || 0).toFixed(1)}` : '• Prova pendente'}</p>
+                  ${approved.map(u => {
+                    const historyCount = (u.examHistory || []).length;
+                    return `
+                      <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
+                        <div>
+                          <p class="font-bold text-stone-100">${escapeHtml(u.nome)} <span class="text-xs text-stone-400">(@${escapeHtml(u.login)})</span></p>
+                          <p class="text-xs text-yellow-400">
+                            ${escapeHtml(u.patente)}${u.kra ? ` • KRA: ${escapeHtml(u.kra)}` : ''}
+                            ${u.examResult ? ` • Prova: ${Number(u.examResult.nota || 0).toFixed(1)}` : ' • Prova pendente'}
+                            ${historyCount > 0 ? ` • Tentativas arquivadas: ${historyCount}` : ''}
+                          </p>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                          ${u.examResult ? `
+                            <button type="button" onclick="resetUserExam('${u.id}')" class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">
+                              Excluir Prova / Liberar de Novo
+                            </button>
+                          ` : ''}
+                          ${(u.role === 'leader' && session.role !== 'master') ? '' : `
+                            <button type="button" onclick="deleteUser('${u.id}')" class="px-3.5 py-1.5 rounded-lg bg-red-900/80 hover:bg-red-700 text-red-100 text-xs font-bold uppercase">
+                              Excluir Cadastro
+                            </button>
+                          `}
+                        </div>
                       </div>
-                      <div class="flex flex-wrap gap-2">
-                        ${u.examResult ? `
-                          <button type="button" onclick="resetUserExam('${u.id}')" class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">
-                            Excluir Prova / Liberar de Novo
-                          </button>
-                        ` : ''}
-                        ${(u.role === 'leader' && session.role !== 'master') ? '' : `
-                          <button type="button" onclick="deleteUser('${u.id}')" class="px-3.5 py-1.5 rounded-lg bg-red-900/80 hover:bg-red-700 text-red-100 text-xs font-bold uppercase">
-                            Excluir Cadastro
-                          </button>
-                        `}
-                      </div>
-                    </div>
-                  `).join('')}
+                    `;
+                  }).join('')}
                 </div>
               `}
             </div>
@@ -764,77 +942,98 @@
     }
 
     function renderTabPresencas() {
-      const warriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
-      const presentCount = warriors.filter(u => u.presencas && u.presencas[selectedDay]).length;
+      const allWarriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
+      const warriors = allWarriors.filter(matchesSearch);
+      const presentCount = allWarriors.filter(u => u.presencas && u.presencas[selectedDay]).length;
+
       return `
-        <div class="glass-card rounded-2xl p-6 space-y-6">
-          <div class="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h3 class="font-military text-2xl text-yellow-400 uppercase">Controle de Presenças (7 Dias)</h3>
-              <p class="text-xs text-stone-400">Selecione o dia de instrução e marque os guerreiros presentes.</p>
-            </div>
-            <div class="text-sm font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 px-4 py-2 rounded-xl">
-              Dia ${selectedDay}: ${presentCount}/${warriors.length} presentes
-            </div>
-          </div>
+        <div class="space-y-4">
+          ${renderQuickSearchBar('Buscar guerreiro por nome, KRA ou patente para chamada...')}
 
-          <div class="flex flex-wrap gap-2">
-            ${[1,2,3,4,5,6,7].map(d => `
-              <button type="button" onclick="selectedDay=${d}; render();" class="px-4 py-2 rounded-xl text-sm font-bold transition ${selectedDay === d ? 'gold-btn' : 'bg-black/40 border border-stone-700 text-stone-300 hover:border-yellow-500/40'}">
-                Dia ${d}
-              </button>
-            `).join('')}
-          </div>
-
-          ${warriors.length === 0 ? `<p class="text-sm text-stone-400">Nenhum guerreiro aprovado para chamada.</p>` : `
-            <div class="flex justify-end">
-              <button type="button" onclick="markAllPresent(${selectedDay})" class="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold uppercase">
-                Marcar Todos Presentes (Dia ${selectedDay})
-              </button>
+          <div class="glass-card rounded-2xl p-6 space-y-6">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h3 class="font-military text-2xl text-yellow-400 uppercase">Controle de Presenças (7 Dias)</h3>
+                <p class="text-xs text-stone-400">Selecione o dia de instrução e marque os guerreiros presentes.</p>
+              </div>
+              <div class="text-sm font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 px-4 py-2 rounded-xl">
+                Dia ${selectedDay}: ${presentCount}/${allWarriors.length} presentes
+              </div>
             </div>
-            <div class="space-y-3">
-              ${warriors.map(u => {
-                const pMap = u.presencas || {};
-                const isPresent = !!pMap[selectedDay];
-                const totalP = [1,2,3,4,5,6,7].filter(d => pMap[d]).length;
-                const pct = Math.round((totalP / 7) * 100);
-                return `
-                  <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
-                    <div class="min-w-[200px] flex-1">
-                      <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
-                      <p class="text-xs text-stone-400">${escapeHtml(u.patente)} • <span class="text-yellow-400 font-semibold">${totalP}/7 presenças (${pct}%)</span></p>
-                      <div class="w-full max-w-xs h-1.5 bg-stone-800 rounded-full mt-2 overflow-hidden">
-                        <div class="h-full bg-yellow-400" style="width:${pct}%"></div>
+
+            <div class="flex flex-wrap gap-2">
+              ${[1,2,3,4,5,6,7].map(d => `
+                <button type="button" onclick="selectedDay=${d}; render();" class="px-4 py-2 rounded-xl text-sm font-bold transition ${selectedDay === d ? 'gold-btn' : 'bg-black/40 border border-stone-700 text-stone-300 hover:border-yellow-500/40'}">
+                  Dia ${d}
+                </button>
+              `).join('')}
+            </div>
+
+            ${warriors.length === 0 ? `<p class="text-sm text-stone-400">Nenhum guerreiro encontrado para chamada.</p>` : `
+              <div class="flex justify-end">
+                <button type="button" onclick="markAllPresent(${selectedDay})" class="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold uppercase">
+                  Marcar Todos Presentes (Dia ${selectedDay})
+                </button>
+              </div>
+              <div class="space-y-3">
+                ${warriors.map(u => {
+                  const pMap = u.presencas || {};
+                  const isPresent = !!pMap[selectedDay];
+                  const totalP = [1,2,3,4,5,6,7].filter(d => pMap[d]).length;
+                  const pct = Math.round((totalP / 7) * 100);
+                  return `
+                    <div class="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-black/35 border border-stone-800">
+                      <div class="min-w-[200px] flex-1">
+                        <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
+                        <p class="text-xs text-stone-400">${escapeHtml(u.patente)}${u.kra ? ` • ${escapeHtml(u.kra)}` : ''} • <span class="text-yellow-400 font-semibold">${totalP}/7 presenças (${pct}%)</span></p>
+                        <div class="w-full max-w-xs h-1.5 bg-stone-800 rounded-full mt-2 overflow-hidden">
+                          <div class="h-full bg-yellow-400" style="width:${pct}%"></div>
+                        </div>
                       </div>
+                      <button type="button" onclick="togglePresence('${u.id}', ${selectedDay})" class="px-4 py-2 rounded-xl text-xs font-bold uppercase border transition ${isPresent ? 'bg-emerald-600 border-emerald-400 text-white' : 'bg-stone-800 border-stone-700 text-stone-300 hover:border-yellow-400'}">
+                        ${isPresent ? '✓ Presente' : 'Marcar Presença'}
+                      </button>
                     </div>
-                    <button type="button" onclick="togglePresence('${u.id}', ${selectedDay})" class="px-4 py-2 rounded-xl text-xs font-bold uppercase border transition ${isPresent ? 'bg-emerald-600 border-emerald-400 text-white' : 'bg-stone-800 border-stone-700 text-stone-300 hover:border-yellow-400'}">
-                      ${isPresent ? '✓ Presente' : 'Marcar Presença'}
-                    </button>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `}
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
         </div>
       `;
     }
 
+    function getModuleReaders(moduleId) {
+      const approvedWarriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
+      return approvedWarriors.filter(u => (u.readModules || []).includes(moduleId));
+    }
+
     function renderTabConteudo() {
-      const unlocked = state.modules.filter(m => m.desbloqueado);
-      const locked = state.modules.filter(m => !m.desbloqueado);
+      const dayFiltered = contentDayFilter === 0
+        ? state.modules
+        : state.modules.filter(m => Number(m.dia || 1) === contentDayFilter);
+      const unlocked = dayFiltered.filter(m => m.desbloqueado);
+      const locked = dayFiltered.filter(m => !m.desbloqueado);
 
       return `
         <div class="space-y-6">
           <div class="glass-card rounded-2xl p-6 space-y-4">
-            <h3 class="font-military text-2xl text-yellow-400 uppercase">Adicionar Conteúdo (PDF no Supabase Storage)</h3>
-            <form id="add-module-form" class="grid sm:grid-cols-2 gap-4 bg-black/30 p-4 rounded-xl border border-stone-800">
+            <h3 class="font-military text-2xl text-yellow-400 uppercase">Adicionar Conteúdo por Dia (PDF no Supabase Storage)</h3>
+            <form id="add-module-form" class="grid sm:grid-cols-3 gap-4 bg-black/30 p-4 rounded-xl border border-stone-800">
+              <div>
+                <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Dia do Curso</label>
+                <select id="mod-dia" class="w-full px-4 py-2.5 rounded-xl bg-stone-950 border border-stone-700 focus:border-yellow-400 focus:outline-none text-sm text-stone-100">
+                  ${[1,2,3,4,5,6,7].map(d => `<option value="${d}">Dia ${d}</option>`).join('')}
+                </select>
+              </div>
+
               <div class="sm:col-span-2">
                 <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">Título do Conteúdo</label>
                 <input id="mod-titulo" type="text" required placeholder="Ex: Apresentação de Base e QTHs"
                   class="w-full px-4 py-2.5 rounded-xl bg-stone-950 border border-stone-700 focus:border-yellow-400 focus:outline-none text-sm text-stone-100">
               </div>
 
-              <div>
+              <div class="sm:col-span-2">
                 <label class="block text-xs font-bold uppercase tracking-wider text-stone-300 mb-1.5">PDF da Aula</label>
                 <label class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 border border-yellow-500/35 cursor-pointer text-sm text-yellow-300 font-semibold">
                   <span id="pdf-selected-label">${pendingPdfFile ? escapeHtml(pendingPdfFile.name) : 'Importar PDF'}</span>
@@ -849,45 +1048,102 @@
                 </button>
               </div>
             </form>
+
+            <div class="flex flex-wrap items-center gap-2 pt-2">
+              <span class="text-xs font-bold uppercase text-stone-400 mr-1">Filtrar por Dia:</span>
+              <button type="button" onclick="contentDayFilter=0; render();" class="px-3 py-1.5 rounded-lg text-xs font-bold uppercase ${contentDayFilter === 0 ? 'gold-btn' : 'bg-stone-900 border border-stone-700 text-stone-300'}">
+                Todos (${state.modules.length})
+              </button>
+              ${[1,2,3,4,5,6,7].map(d => `
+                <button type="button" onclick="contentDayFilter=${d}; render();" class="px-3 py-1.5 rounded-lg text-xs font-bold uppercase ${contentDayFilter === d ? 'gold-btn' : 'bg-stone-900 border border-stone-700 text-stone-300'}">
+                  Dia ${d}
+                </button>
+              `).join('')}
+            </div>
           </div>
 
           <div class="grid md:grid-cols-2 gap-6">
             <div class="glass-card rounded-2xl p-6">
               <h3 class="font-military text-2xl text-emerald-400 uppercase mb-4">Conteúdos Desbloqueados (${unlocked.length})</h3>
               <div class="space-y-3">
-                ${unlocked.length === 0 ? `<p class="text-sm text-stone-400">Nenhum conteúdo desbloqueado.</p>` : unlocked.map(m => `
-                  <div class="p-4 rounded-xl bg-black/35 border border-emerald-500/30">
-                    <p class="font-bold text-stone-100">${escapeHtml(m.titulo)}</p>
-                    <p class="text-xs text-stone-400 mt-1 mb-3">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
-                    <div class="flex flex-wrap gap-2">
-                      <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">Ver PDF</button>
-                      <button type="button" onclick="toggleModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-red-900/80 hover:bg-red-700 text-red-100 text-xs font-bold uppercase">Bloquear</button>
-                      <button type="button" onclick="deleteModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-stone-800 hover:bg-red-800 text-stone-300 text-xs font-bold uppercase">Excluir</button>
+                ${unlocked.length === 0 ? `<p class="text-sm text-stone-400">Nenhum conteúdo desbloqueado.</p>` : unlocked.map(m => {
+                  const readers = getModuleReaders(m.id);
+                  return `
+                    <div class="p-4 rounded-xl bg-black/35 border border-emerald-500/30">
+                      <span class="inline-block text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/30 mb-1">Dia ${m.dia || 1}</span>
+                      <p class="font-bold text-stone-100">${escapeHtml(m.titulo)}</p>
+                      <p class="text-xs text-stone-400 mt-1">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
+                      <p class="text-xs text-emerald-300 mt-1 mb-3">Confirmaram leitura (${readers.length}): <span class="text-stone-300">${readers.length > 0 ? readers.map(r => escapeHtml(r.nome)).join(', ') : 'Ninguém ainda'}</span></p>
+                      <div class="flex flex-wrap gap-2">
+                        <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">Ver PDF</button>
+                        <button type="button" onclick="toggleModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-red-900/80 hover:bg-red-700 text-red-100 text-xs font-bold uppercase">Bloquear</button>
+                        <button type="button" onclick="deleteModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-stone-800 hover:bg-red-800 text-stone-300 text-xs font-bold uppercase">Excluir</button>
+                      </div>
                     </div>
-                  </div>
-                `).join('')}
+                  `;
+                }).join('')}
               </div>
             </div>
 
             <div class="glass-card rounded-2xl p-6">
               <h3 class="font-military text-2xl text-yellow-400 uppercase mb-4">Conteúdos Bloqueados (${locked.length})</h3>
               <div class="space-y-3">
-                ${locked.length === 0 ? `<p class="text-sm text-stone-400">Nenhum conteúdo bloqueado.</p>` : locked.map(m => `
-                  <div class="p-4 rounded-xl bg-black/35 border border-stone-800">
-                    <p class="font-bold text-stone-100">${escapeHtml(m.titulo)}</p>
-                    <p class="text-xs text-stone-400 mt-1 mb-3">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
-                    <div class="flex flex-wrap gap-2">
-                      <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">Ver PDF</button>
-                      <button type="button" onclick="toggleModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold uppercase">Desbloquear</button>
-                      <button type="button" onclick="deleteModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-stone-800 hover:bg-red-800 text-stone-300 text-xs font-bold uppercase">Excluir</button>
+                ${locked.length === 0 ? `<p class="text-sm text-stone-400">Nenhum conteúdo bloqueado.</p>` : locked.map(m => {
+                  const readers = getModuleReaders(m.id);
+                  return `
+                    <div class="p-4 rounded-xl bg-black/35 border border-stone-800">
+                      <span class="inline-block text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-stone-800 text-yellow-300 border border-yellow-500/20 mb-1">Dia ${m.dia || 1}</span>
+                      <p class="font-bold text-stone-100">${escapeHtml(m.titulo)}</p>
+                      <p class="text-xs text-stone-400 mt-1">PDF: <span class="text-stone-200">${escapeHtml(m.pdfName || 'arquivo.pdf')}</span></p>
+                      <p class="text-xs text-stone-400 mt-1 mb-3">Confirmaram leitura (${readers.length}): <span class="text-stone-300">${readers.length > 0 ? readers.map(r => escapeHtml(r.nome)).join(', ') : 'Ninguém ainda'}</span></p>
+                      <div class="flex flex-wrap gap-2">
+                        <button type="button" onclick='openPdfModal(${JSON.stringify(m).replace(/'/g, "&#39;")})' class="px-3.5 py-1.5 rounded-lg bg-yellow-600/80 hover:bg-yellow-500 text-black text-xs font-bold uppercase">Ver PDF</button>
+                        <button type="button" onclick="toggleModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold uppercase">Desbloquear</button>
+                        <button type="button" onclick="deleteModule('${m.id}')" class="px-3.5 py-1.5 rounded-lg bg-stone-800 hover:bg-red-800 text-stone-300 text-xs font-bold uppercase">Excluir</button>
+                      </div>
                     </div>
-                  </div>
-                `).join('')}
+                  `;
+                }).join('')}
               </div>
             </div>
           </div>
         </div>
       `;
+    }
+
+    function buildClassGradesSummaryText(warriors) {
+      if (!warriors.length) return 'Nenhum guerreiro aprovado cadastrado.';
+      const lines = ['RESUMO DE NOTAS • CFO', ''];
+      warriors.forEach((u, idx) => {
+        const kraLabel = u.kra ? u.kra : u.patente;
+        const notaText = u.examResult ? Number(u.examResult.nota || 0).toFixed(1) : 'Pendente';
+        lines.push(`${idx + 1}. ${u.nome} | ${kraLabel} | Nota: ${notaText}`);
+      });
+      return lines.join('\n');
+    }
+
+    function copyClassGradesSummary() {
+      const warriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
+      const txt = buildClassGradesSummaryText(warriors);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => {
+          showToast('Resumo das notas copiado para a área de transferência!', 'success');
+        }).catch(() => {
+          fallbackCopyText(txt);
+        });
+      } else {
+        fallbackCopyText(txt);
+      }
+    }
+
+    function fallbackCopyText(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast('Resumo das notas copiado!', 'success');
     }
 
     function renderTabProva() {
@@ -896,6 +1152,7 @@
       const notTook = warriors.filter(u => !u.examResult);
       const passed = tookExam.filter(u => Number(u.examResult.nota || 0) >= state.passingGrade);
       const failed = tookExam.filter(u => Number(u.examResult.nota || 0) < state.passingGrade);
+      const summaryText = buildClassGradesSummaryText(warriors);
 
       return `
         <div class="space-y-6">
@@ -920,6 +1177,20 @@
                 ${state.examUnlocked ? 'Bloquear Prova' : 'Desbloquear Prova'}
               </button>
             </div>
+          </div>
+
+          <!-- ÁREA DE RESUMO DA TURMA PARA COPIAR -->
+          <div class="glass-card rounded-2xl p-6 space-y-3 border border-yellow-500/30">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="font-military text-xl text-yellow-400 uppercase">Resumo da Turma (Nome de Guerra • KRA • Nota)</h3>
+                <p class="text-xs text-stone-400">Copie a lista pronta para colar no grupo de comando ou relatório.</p>
+              </div>
+              <button type="button" onclick="copyClassGradesSummary()" class="gold-btn px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider">
+                Copiar Lista de Notas
+              </button>
+            </div>
+            <pre class="p-4 rounded-xl bg-black/50 border border-stone-800 text-xs text-stone-200 whitespace-pre-wrap font-mono">${escapeHtml(summaryText)}</pre>
           </div>
 
           <div class="glass-card rounded-2xl p-6 space-y-6">
@@ -955,12 +1226,15 @@
                     ${tookExam.map(u => {
                       const notaNum = Number(u.examResult.nota || 0);
                       const ok = notaNum >= state.passingGrade;
+                      const detalhes = Array.isArray(u.examResult.detalhes) ? u.examResult.detalhes : [];
+                      const history = Array.isArray(u.examHistory) ? u.examHistory : [];
+
                       return `
-                        <div class="p-4 rounded-xl bg-black/35 border ${ok ? 'border-emerald-500/30' : 'border-red-500/30'}">
+                        <div class="p-4 rounded-xl bg-black/35 border ${ok ? 'border-emerald-500/30' : 'border-red-500/30'} space-y-2.5">
                           <div class="flex items-start justify-between gap-2">
                             <div>
                               <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
-                              <p class="text-xs text-stone-400">${escapeHtml(u.patente)} • Acertos: ${u.examResult.acertos}/${u.examResult.total}</p>
+                              <p class="text-xs text-stone-400">${escapeHtml(u.patente)}${u.kra ? ` • ${escapeHtml(u.kra)}` : ''} • Acertos: ${u.examResult.acertos}/${u.examResult.total}</p>
                               <p class="text-[11px] mt-1 ${u.examResult.violacao ? 'text-red-400' : 'text-stone-400'}">
                                 ${u.examResult.violacao ? `⚠ Encerrada por saída da tela` : 'Finalizada normalmente'}
                               </p>
@@ -970,7 +1244,31 @@
                               <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${ok ? 'bg-emerald-600 text-white' : 'bg-red-700 text-white'}">${ok ? 'Aprovado' : 'Reprovado'}</span>
                             </div>
                           </div>
-                          <button type="button" onclick="resetUserExam('${u.id}')" class="mt-3 px-3 py-1 rounded bg-yellow-600/80 hover:bg-yellow-500 text-black text-[11px] font-bold uppercase">
+
+                          ${detalhes.length > 0 ? `
+                            <details class="bg-stone-950/75 rounded-lg p-2.5 border border-stone-800 text-xs">
+                              <summary class="cursor-pointer font-bold text-yellow-300 select-none">Revisão Detalhada (${detalhes.length} questões)</summary>
+                              <div class="mt-2 space-y-2">
+                                ${detalhes.map((d, i) => `
+                                  <div class="p-2 rounded bg-black/40 border ${d.acertou ? 'border-emerald-500/20' : 'border-red-500/20'}">
+                                    <p class="font-semibold text-stone-200">${i + 1}. ${escapeHtml(d.enunciado || '')}</p>
+                                    <p class="${d.acertou ? 'text-emerald-400' : 'text-red-400'} mt-0.5">
+                                      ${d.acertou ? '✓ Acertou' : '✗ Errou'} • Marcada: ${escapeHtml(d.marcadaTexto || 'Sem resposta')} • Correta: ${escapeHtml(d.corretaTexto || '')}
+                                    </p>
+                                  </div>
+                                `).join('')}
+                              </div>
+                            </details>
+                          ` : ''}
+
+                          ${history.length > 0 ? `
+                            <div class="text-[11px] text-stone-400 bg-stone-900/70 rounded-lg p-2 border border-stone-800">
+                              <span class="font-bold text-yellow-400">Histórico de Tentativas (${history.length}):</span>
+                              ${history.map((h, idx) => ` Tentativa ${idx + 1}: Nota ${Number(h.nota || 0).toFixed(1)} (${h.acertos}/${h.total})`).join(' • ')}
+                            </div>
+                          ` : ''}
+
+                          <button type="button" onclick="resetUserExam('${u.id}')" class="px-3 py-1 rounded bg-yellow-600/80 hover:bg-yellow-500 text-black text-[11px] font-bold uppercase">
                             Excluir Prova / Liberar de Novo
                           </button>
                         </div>
@@ -984,13 +1282,17 @@
                 <h4 class="font-military text-lg text-stone-300 uppercase mb-3">Ainda Não Fizeram (${notTook.length})</h4>
                 ${notTook.length === 0 ? `<p class="text-sm text-emerald-400">Todos os guerreiros já realizaram a prova!</p>` : `
                   <div class="space-y-3">
-                    ${notTook.map(u => `
-                      <div class="p-4 rounded-xl bg-black/35 border border-stone-800">
-                        <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
-                        <p class="text-xs text-stone-400">${escapeHtml(u.patente)}</p>
-                        <p class="text-xs text-red-400 font-semibold mt-1.5">Até o momento reprovado por não fazer a prova</p>
-                      </div>
-                    `).join('')}
+                    ${notTook.map(u => {
+                      const history = Array.isArray(u.examHistory) ? u.examHistory : [];
+                      return `
+                        <div class="p-4 rounded-xl bg-black/35 border border-stone-800">
+                          <p class="font-bold text-stone-100">${escapeHtml(u.nome)}</p>
+                          <p class="text-xs text-stone-400">${escapeHtml(u.patente)}${u.kra ? ` • ${escapeHtml(u.kra)}` : ''}</p>
+                          <p class="text-xs text-red-400 font-semibold mt-1.5">Até o momento reprovado por não fazer a prova</p>
+                          ${history.length > 0 ? `<p class="text-[11px] text-yellow-300 mt-1">Tentativas anteriores: ${history.map((h, i) => `#${i + 1} (${Number(h.nota || 0).toFixed(1)})`).join(', ')}</p>` : ''}
+                        </div>
+                      `;
+                    }).join('')}
                   </div>
                 `}
               </div>
@@ -998,9 +1300,10 @@
           </div>
 
           <div class="glass-card rounded-2xl p-6 space-y-4">
-            <h3 class="font-military text-xl text-yellow-400 uppercase">Banco de Perguntas (${state.questions.length})</h3>
-            <p class="text-xs text-stone-400">Adicione ou exclua perguntas diretamente no banco do Supabase.</p>
+            <h3 class="font-military text-xl text-yellow-400 uppercase">Banco de Perguntas por Categoria (${state.questions.length})</h3>
+            <p class="text-xs text-stone-400">Separe as perguntas por assunto/categoria para equilibrar o sorteio.</p>
             <form id="add-q-form" class="grid sm:grid-cols-2 gap-3 bg-black/30 p-4 rounded-xl border border-stone-800">
+              <input id="q-categoria" required placeholder="Categoria / Assunto (Ex: Regulamento, QTH, Hierarquia)" class="sm:col-span-2 px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
               <input id="q-enunciado" required placeholder="Enunciado da pergunta" class="sm:col-span-2 px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
               <input id="q-opt0" required placeholder="Alternativa A" class="px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
               <input id="q-opt1" required placeholder="Alternativa B" class="px-3 py-2 rounded-lg bg-stone-950 border border-stone-700 text-sm">
@@ -1020,6 +1323,9 @@
                 ${state.questions.map((q, idx) => `
                   <div class="flex items-start justify-between gap-4 p-3.5 rounded-xl bg-black/35 border border-stone-800">
                     <div>
+                      <span class="inline-block text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-yellow-500/15 text-yellow-300 border border-yellow-500/30 mb-1">
+                        ${escapeHtml(q.categoria || 'Geral')}
+                      </span>
                       <p class="text-sm font-semibold text-stone-100">${idx + 1}. ${escapeHtml(q.enunciado)}</p>
                       <p class="text-xs text-emerald-400 mt-1">Correta: ${['A','B','C','D'][q.correta] || 'A'} • ${escapeHtml(q.opcoes[q.correta] || '')}</p>
                     </div>
@@ -1089,8 +1395,9 @@
       if (modForm) {
         modForm.onsubmit = async (e) => {
           e.preventDefault();
-          const titulo = document.getElementById('mod-titulo').value.trim();
-          if (!titulo) return showToast('Digite o título do conteúdo.', 'error');
+          const dia = Number(document.getElementById('mod-dia').value) || 1;
+          const tituloRaw = document.getElementById('mod-titulo').value.trim();
+          if (!tituloRaw) return showToast('Digite o título do conteúdo.', 'error');
           if (!pendingPdfFile) {
             return showToast('Importe o arquivo PDF da aula antes de adicionar.', 'warning');
           }
@@ -1103,7 +1410,7 @@
               headers: { 'Prefer': 'return=minimal' },
               body: JSON.stringify([{
                 id: modId,
-                titulo,
+                titulo: formatModuleTitle(dia, tituloRaw),
                 desbloqueado: false,
                 pdf_name: pendingPdfFile.name,
                 pdf_url: pdfUrl
@@ -1111,7 +1418,7 @@
             });
             pendingPdfFile = null;
             await syncAllFromSupabase(true);
-            showToast('Conteúdo e PDF salvos no Supabase!', 'success');
+            showToast(`Conteúdo do Dia ${dia} salvo no Supabase!`, 'success');
             render();
           } catch (err) {
             showToast('Erro ao salvar conteúdo/PDF no Supabase.', 'error');
@@ -1130,6 +1437,7 @@
           if (!user) return showToast('Login ou senha incorretos.', 'error');
           if (user.status !== 'aprovado') return showToast('Seu cadastro ainda aguarda aprovação de um líder.', 'warning');
           session = user;
+          searchQuery = '';
           currentView = (user.role === 'master' || user.role === 'leader') ? 'leader' : 'student';
           render();
         };
@@ -1140,6 +1448,7 @@
         regForm.onsubmit = async (e) => {
           e.preventDefault();
           const nome = document.getElementById('reg-nome').value.trim();
+          const kra = document.getElementById('reg-kra').value.trim();
           const login = document.getElementById('reg-login').value.trim();
           const senha = document.getElementById('reg-pass').value;
           const sel = document.getElementById('reg-role').value;
@@ -1149,6 +1458,9 @@
             return showToast('Esse login já está cadastrado.', 'error');
           }
           const isLeader = sel === 'leader';
+          const initialPresencas = {
+            _meta: { kra, readModules: [], examHistory: [] }
+          };
           try {
             await sbFetch('cfo_users', {
               method: 'POST',
@@ -1161,7 +1473,7 @@
                 role: isLeader ? 'leader' : 'student',
                 patente: sel === 'student_sargento' ? 'Sargento' : (isLeader ? 'Líder do Curso' : 'Soldado / Privado'),
                 status: 'pendente',
-                presencas: {},
+                presencas: initialPresencas,
                 exam_result: null
               }])
             });
@@ -1179,13 +1491,15 @@
       if (addQForm) {
         addQForm.onsubmit = async (e) => {
           e.preventDefault();
+          const categoria = document.getElementById('q-categoria').value.trim() || 'Geral';
+          const enunciado = document.getElementById('q-enunciado').value.trim();
           try {
             await sbFetch('cfo_questions', {
               method: 'POST',
               headers: { 'Prefer': 'return=minimal' },
               body: JSON.stringify([{
                 id: 'q_' + Date.now(),
-                enunciado: document.getElementById('q-enunciado').value.trim(),
+                enunciado: formatQuestionEnunciado(categoria, enunciado),
                 opcoes: [
                   document.getElementById('q-opt0').value.trim(),
                   document.getElementById('q-opt1').value.trim(),
@@ -1205,16 +1519,76 @@
       }
     }
 
+    function updateSearchQuery(val) {
+      searchQuery = val;
+      const input = document.getElementById('quick-search-input');
+      const pos = input ? input.selectionStart : null;
+      render();
+      const nextInput = document.getElementById('quick-search-input');
+      if (nextInput) {
+        nextInput.focus();
+        if (pos !== null) nextInput.setSelectionRange(pos, pos);
+      }
+    }
+
     async function manualRefresh() {
       await syncAllFromSupabase(false);
       render();
       showToast('Dados sincronizados com o Supabase.', 'info');
     }
     function switchAuthTab(tab) { authTab = tab; render(); }
-    function logout() { session = null; activeExam = null; currentView = 'auth'; render(); }
+    function logout() { session = null; activeExam = null; searchQuery = ''; currentView = 'auth'; render(); }
     function setLeaderTab(tab) { leaderTab = tab; render(); }
     async function openStudentContent() { await syncAllFromSupabase(true); currentView = 'student_content'; render(); }
     function goBackStudent() { currentView = 'student'; render(); }
+
+    async function toggleReadModule(moduleId) {
+      const user = state.users.find(u => u.id === session.id) || session;
+      const currentReads = Array.isArray(user.readModules) ? [...user.readModules] : [];
+      const idx = currentReads.indexOf(moduleId);
+      let isNowRead = false;
+      if (idx >= 0) {
+        currentReads.splice(idx, 1);
+      } else {
+        currentReads.push(moduleId);
+        isNowRead = true;
+      }
+      const nextPresencas = buildPresencasPayload(user, { readModules: currentReads });
+      await sbFetch(`cfo_users?id=eq.${encodeURIComponent(user.id)}`, {
+        method: 'PATCH',
+        headers: { 'Prefer': 'return=minimal' },
+        body: JSON.stringify({ presencas: nextPresencas })
+      });
+      await syncAllFromSupabase(true);
+      showToast(isNowRead ? 'Leitura confirmada!' : 'Marcação de leitura removida.', 'success');
+      render();
+    }
+
+    function selectBalancedQuestions(allQuestions, targetCount) {
+      if (!allQuestions.length || targetCount <= 0) return [];
+      const groups = {};
+      allQuestions.forEach(q => {
+        const cat = (q.categoria || 'Geral').toLowerCase();
+        if (!groups[cat]) groups[cat] = [];
+        groups[cat].push(q);
+      });
+      Object.keys(groups).forEach(cat => {
+        groups[cat].sort(() => Math.random() - 0.5);
+      });
+      const cats = Object.keys(groups).sort(() => Math.random() - 0.5);
+      const selected = [];
+      let added = true;
+      while (selected.length < targetCount && added) {
+        added = false;
+        for (const cat of cats) {
+          if (groups[cat].length > 0 && selected.length < targetCount) {
+            selected.push(groups[cat].pop());
+            added = true;
+          }
+        }
+      }
+      return selected.sort(() => Math.random() - 0.5);
+    }
 
     async function tryStartExam() {
       await syncAllFromSupabase(true);
@@ -1224,10 +1598,10 @@
       if (!state.examUnlocked) return showToast('A prova está bloqueada pelo comando no momento.', 'warning');
       if (state.questions.length === 0) return showToast('Não há perguntas cadastradas na prova.', 'error');
 
-      const pool = [...state.questions].sort(() => Math.random() - 0.5);
-      const count = Math.min(state.examQuestionCount, pool.length);
+      const count = Math.min(state.examQuestionCount, state.questions.length);
+      const picked = selectBalancedQuestions(state.questions, count);
       activeExam = {
-        questions: pool.slice(0, count),
+        questions: picked,
         answers: {},
         startedAt: Date.now()
       };
@@ -1245,12 +1619,21 @@
     async function finishExam(violacao = false, motivo = '') {
       if (!activeExam) return;
       let acertos = 0;
-      activeExam.questions.forEach(q => {
-        if (activeExam.answers[q.id] === q.correta) acertos++;
+      const detalhes = activeExam.questions.map(q => {
+        const marcadaIdx = activeExam.answers[q.id];
+        const acertou = marcadaIdx === q.correta;
+        if (acertou) acertos++;
+        return {
+          enunciado: q.enunciado,
+          categoria: q.categoria || 'Geral',
+          marcadaTexto: marcadaIdx !== undefined ? (q.opcoes[marcadaIdx] || '') : 'Não respondida',
+          corretaTexto: q.opcoes[q.correta] || '',
+          acertou
+        };
       });
       const total = activeExam.questions.length;
       const nota = total > 0 ? (acertos / total) * 10 : 0;
-      const resultObj = { acertos, total, nota, violacao, motivo, finishedAt: new Date().toISOString() };
+      const resultObj = { acertos, total, nota, violacao, motivo, detalhes, finishedAt: new Date().toISOString() };
 
       try {
         await sbFetch(`cfo_users?id=eq.${encodeURIComponent(session.id)}`, {
@@ -1297,14 +1680,26 @@
     function resetUserExam(id) {
       const u = state.users.find(x => x.id === id);
       if (!u) return;
-      askConfirm('Liberar Nova Prova', `Excluir a prova antiga de ${u.nome} no Supabase e permitir que refaça?`, async () => {
+      askConfirm('Liberar Nova Prova', `Arquivar a prova atual no histórico e liberar ${u.nome} para fazer novamente?`, async () => {
+        const nextHistory = Array.isArray(u.examHistory) ? [...u.examHistory] : [];
+        if (u.examResult) {
+          nextHistory.push({
+            nota: Number(u.examResult.nota || 0),
+            acertos: Number(u.examResult.acertos || 0),
+            total: Number(u.examResult.total || 0),
+            violacao: Boolean(u.examResult.violacao),
+            finishedAt: u.examResult.finishedAt || new Date().toISOString()
+          });
+        }
+        const nextPresencas = buildPresencasPayload(u, { examHistory: nextHistory });
+
         await sbFetch(`cfo_users?id=eq.${encodeURIComponent(id)}`, {
           method: 'PATCH',
           headers: { 'Prefer': 'return=minimal' },
-          body: JSON.stringify({ exam_result: null })
+          body: JSON.stringify({ exam_result: null, presencas: nextPresencas })
         });
         await syncAllFromSupabase(true);
-        showToast('Prova excluída! Guerreiro liberado para fazer novamente.', 'success');
+        showToast('Prova arquivada no histórico! Guerreiro liberado para fazer novamente.', 'success');
         render();
       });
     }
@@ -1312,7 +1707,8 @@
     async function togglePresence(id, day) {
       const u = state.users.find(x => x.id === id);
       if (!u) return;
-      const nextPresencas = { ...(u.presencas || {}), [day]: !(u.presencas && u.presencas[day]) };
+      const nextPresencas = buildPresencasPayload(u);
+      nextPresencas[day] = !(u.presencas && u.presencas[day]);
       await sbFetch(`cfo_users?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Prefer': 'return=minimal' },
@@ -1325,7 +1721,8 @@
     async function markAllPresent(day) {
       const warriors = state.users.filter(u => u.status === 'aprovado' && u.role === 'student');
       for (const u of warriors) {
-        const nextPresencas = { ...(u.presencas || {}), [day]: true };
+        const nextPresencas = buildPresencasPayload(u);
+        nextPresencas[day] = true;
         await sbFetch(`cfo_users?id=eq.${encodeURIComponent(u.id)}`, {
           method: 'PATCH',
           headers: { 'Prefer': 'return=minimal' },
